@@ -1,0 +1,487 @@
+<template>
+    <div class="page">
+        <image class="backgroundimg" src="{{currentBg}}" onclick="hidlhch"></image>
+
+        <div class="lh-wrap" onclick="hidlhui" if="{{lhchshow}}">
+            <!-- 鉴赏 = 全身照：身体 + 表情同一倍率缩放 -->
+            <div class="char-wrap" style="left: {{bodyLeft}}px; top: {{bodyTop}}px; width: {{bodyPixelW}}px; height: {{bodyPixelH}}px;">
+                <image class="character" src="{{currentChar}}" if="{{currentChar}}"
+                       style="width: {{bodyPixelW}}px; height: {{bodyPixelH}}px;"
+                       onload="onSpriteLoaded" onerror="onSpriteError"></image>
+                <image class="faceimg" src="{{currentFace}}" if="{{currentFace}}"
+                       style="left: {{faceX}}px; top: {{faceY}}px; width: {{faceScaledW}}px; height: {{faceScaledH}}px;"></image>
+            </div>
+        </div>
+
+        <img class="bt" src="/common/bt.png" if="{{lhuishow}}" />
+        <img class="hd" src="/common/hd.png" if="{{lhuishow}}" />
+        <div class="header">
+            <text class="title" if="{{lhuishow}}">立绘鉴赏</text>
+        </div>
+        <div class="info-container" if="{{lhuishow}}">
+            <text class="info-text">背景: {{bgIndex + 1}}/{{bgCount}}</text>
+            <text class="info-text">角色: {{charIndex + 1}}/{{charCount}}</text>
+            <text class="info-text">身体: {{bodyIndex + 1}}/{{currentCharBodies}} {{currentBodyName}}</text>
+            <text class="info-text">表情: {{faceIndex + 1}}/{{currentCharFaces}}</text>
+            <text class="info-text">位置: {{viewModeLabel}}</text>
+        </div>
+
+        <!-- 背景切换 -->
+        <img class="last-btn1" src="/common/back.png" onclick="lastcgb" if="{{lhuishow}}" />
+        <img class="enter-btn1" src="/common/go.png" onclick="entercgb" if="{{lhuishow}}" />
+        <!-- 角色切换 -->
+        <img class="last-btn" src="/common/back.png" onclick="lastlh" if="{{lhuishow}}" />
+        <img class="enter-btn" src="/common/go.png" onclick="enterlh" if="{{lhuishow}}" />
+        <!-- 身体切换 -->
+        <img class="last-btn2" src="/common/back.png" onclick="lastBody" if="{{lhuishow}}" />
+        <img class="enter-btn2" src="/common/go.png" onclick="enterBody" if="{{lhuishow}}" />
+        <!-- 表情切换 -->
+        <img class="last-btn3" src="/common/back.png" onclick="lastFace" if="{{lhuishow}}" />
+        <img class="enter-btn3" src="/common/go.png" onclick="enterFace" if="{{lhuishow}}" />
+        <!-- 位置 / 大小预设 -->
+        <img class="last-btn4" src="/common/back.png" onclick="lastPos" if="{{lhuishow}}" />
+        <img class="enter-btn4" src="/common/go.png" onclick="enterPos" if="{{lhuishow}}" />
+
+        <img class="back-btn" src="/common/back.png" onclick="back" if="{{lhuishow}}" />
+
+        <!-- 数据加载中提示（遮罩层之下，数据就绪后隐藏） -->
+        <div class="loading-mask" if="{{loading}}">
+            <text class="loading-text">加载中</text>
+        </div>
+
+        <!-- 页面切换遮罩（fx 风格横向布帘） -->
+        <div class="page-transition-mask" if="{{maskVisible}}" style="left: {{maskX}}px;">
+</div>
+    </div>
+</template>
+
+<script>
+import file from '@system.file'
+import { initMask, enterPage, afterMask, goBack as navBack, resetNav } from '../../common/nav.js'
+
+export default {
+    data: {
+        maskVisible: false,
+        maskX: 0,
+        lhuishow: true,
+        lhchshow: true,
+        charCount: 0, charIndex: 0, bodyIndex: 0, faceIndex: 0,
+        currentChar: '', currentFace: '', currentBodyName: '',
+        currentCharBodies: 0, currentCharFaces: 0,
+        viewMode: 2, viewModeLabel: '剧情·中',
+        loading: true,
+        faceX: 0, faceY: 0, faceW: 0, faceH: 0, bodyLeft: 0, bodyTop: 0, bodyW: 100, bodyH: 480,
+        bodyPixelW: 100, bodyPixelH: 480, faceScaledW: 1, faceScaledH: 1,
+        bgCount: 0, bgIndex: 0, currentBg: ''
+    },
+
+    onInit() {
+        initMask(this);
+        // 非界面状态用普通实例属性，避免整棵图鉴 JSON 进入响应式 data
+        this.characters = [];
+        this.backgrounds = [];
+        this.currentPose = '1';
+        this.poseFaces = [];
+        this.scale = 0.35;
+        this._dataLoaded = false;
+    },
+
+    onShow() {
+        // 先播页面切换遮罩，再解析大 JSON，避免进入页面时先卡住
+        enterPage(this);
+        if (!this._dataLoaded) {
+            this._dataLoaded = true;
+            // 等页面切换遮罩播完再解析大 JSON，保证动画流畅
+            afterMask(this, () => {
+                this.loadRules();
+                this.loadBackgrounds();
+            });
+        }
+    },
+
+    onHide() {
+        this.clearLoadingTimer();
+        resetNav(this);
+    },
+
+    onDestroy() {
+        // 页面销毁：释放图鉴 JSON 与图片引用
+        this.clearLoadingTimer();
+        this.characters = [];
+        this.backgrounds = [];
+        this.poseFaces = [];
+        this.currentChar = '';
+        this.currentFace = '';
+        this.currentBg = '';
+        resetNav(this);
+    },
+
+    back() {
+        navBack(this);
+    },
+
+    loadRules() {
+        let attempt = 0;
+        const read = () => {
+            file.readText({
+                uri: '/common/gallery_characters.txt',
+                success: (data) => {
+                    try {
+                        const txt = typeof data === 'string' ? data : (data.text || '');
+                        const list = JSON.parse(txt);
+                        const raw = Array.isArray(list) ? list : (list.characters || []);
+                        this.characters = raw.map((c) => {
+                            if (!Array.isArray(c.b) || !Array.isArray(c.f)) return c;
+                            return {
+                                name: c.n,
+                                scale: c.s,
+                                bodies: c.b.map((a) => ({ pose: a[0], dress: a[1], img: a[2], left: a[3], top: a[4], w: a[5], h: a[6] })),
+                                faces: c.f.map((a) => ({ pose: a[0], id: a[1], img: a[2], left: a[3], top: a[4], w: a[5], h: a[6] }))
+                            };
+                        });
+                        this.charCount = this.characters.length;
+                        this.initChar();
+                        this.finishLoading();
+                    } catch (e) {
+                        console.error('立绘鉴赏规则解析失败:', e);
+                        this.finishLoading();
+                    }
+                },
+                fail: (err) => {
+                    if (attempt < 2) { attempt++; setTimeout(read, 300); return; }
+                    console.error('立绘鉴赏规则加载失败:', err);
+                    this.finishLoading();
+                }
+            });
+        };
+        read();
+    },
+
+    armLoadingFallback() {
+        this.clearLoadingTimer();
+        this._loadingTimer = setTimeout(() => this.finishLoading(), 1200);
+    },
+    clearLoadingTimer() {
+        if (this._loadingTimer) { clearTimeout(this._loadingTimer); this._loadingTimer = null; }
+    },
+    finishLoading() {
+        this.clearLoadingTimer();
+        if (this.loading) this.loading = false;
+    },
+    onSpriteLoaded() { this.finishLoading(); },
+    onSpriteError() {
+        this._spriteRetry = (this._spriteRetry || 0) + 1;
+        if (this._spriteRetry <= 2) {
+            const img = this.currentChar;
+            this.currentChar = '';
+            setTimeout(() => { this.currentChar = img; }, 250);
+            return;
+        }
+        this.finishLoading();
+    },
+
+    loadBackgrounds() {
+        file.readText({
+            uri: '/common/backgrounds.txt',
+            success: (data) => {
+                try {
+                    const txt = typeof data === 'string' ? data : (data.text || '');
+                    const list = JSON.parse(txt);
+                    this.backgrounds = Array.isArray(list) ? list : (list.backgrounds || []);
+                    this.bgCount = this.backgrounds.length;
+                    this.currentBg = this.backgrounds[0] || '';
+                } catch (e) {
+                    console.error('背景加载失败:', e);
+                }
+            },
+            fail: (err) => console.error('背景读取失败:', err)
+        });
+    },
+
+    initChar() {
+        if (this.characters.length === 0) return;
+        this.updateChar();
+    },
+
+    updateChar() {
+        const ch = this.characters[this.charIndex];
+        if (!ch) return;
+        this.currentCharBodies = ch.bodies.length;
+        if (this.bodyIndex >= ch.bodies.length) this.bodyIndex = 0;
+        const body = ch.bodies[this.bodyIndex];
+        this.currentPose = body.pose || '1';
+        this.currentBodyName = body.dress || '';
+
+        // 表情只取当前身体 pose 配套的
+        const curPose = String(this.currentPose);
+        this.poseFaces = ch.faces.filter(f => String(f.pose || '1') === curPose);
+        this.currentCharFaces = this.poseFaces.length;
+        if (this.faceIndex >= this.poseFaces.length) this.faceIndex = 0;
+
+        this.currentChar = '/common/cimg/' + body.img;
+        // 每个角色的缩放不同（DR 是统一 0.35，千恋按平均身体宽标定 0.2~0.4）：
+        // gallery_characters 的 scale / body.scale 优先
+        this.scale = Number(ch.scale) || Number(body.scale) || 0.35;
+        const scale = this.scale;
+        this.bodyW = body.w || 100;
+        this.bodyH = body.h || 480;
+
+        const face = this.poseFaces[this.faceIndex];
+        if (face && face.img) {
+            this.currentFace = '/common/cimg/' + face.img;
+            // 表情 = 相对身体左上角的偏移；显示框 = 画布尺寸 × scale（= 文件像素）
+            this.faceX = Math.round((face.left - body.left) * scale);
+            this.faceY = Math.round((face.top - body.top) * scale);
+            this.faceW = Math.max(1, Math.round(face.w * scale));
+            this.faceH = Math.max(1, Math.round(face.h * scale));
+        } else {
+            this.currentFace = '';
+            this.faceX = 0;
+            this.faceY = 0;
+            this.faceW = 1;
+            this.faceH = 1;
+        }
+
+        // 位置预设：
+        //   0 全身：高度 460，上下各留 20，脚贴底
+        //   1~3 剧情位置：脸锚在屏幕 y=185，大小 小/中/大（0.8 / 1.0 / 1.2）
+        const MODES = [
+            { label: '全身', full: true },
+            { label: '剧情·小', k: 0.8 },
+            { label: '剧情·中', k: 1.0 },
+            { label: '剧情·大', k: 1.2 }
+        ];
+        const mode = MODES[this.viewMode] || MODES[0];
+        this.viewModeLabel = mode.label;
+        let k, top;
+        if (mode.full) {
+            k = Math.min(1, 460 / Math.max(1, this.bodyH));
+            top = 20 + Math.round((460 - this.bodyH * k) / 2);
+        } else {
+            k = mode.k;
+            // 与剧情页一致：垂直锚点固定用 face=01，换表情时身体不上跳
+            const anchorFace = this.poseFaces.find(
+                (f) => String(f.id) === '01' || String(f.id) === '1') || face;
+            const anchorY = anchorFace ? (anchorFace.top - body.top) * scale : this.faceY;
+            const anchorH = anchorFace ? anchorFace.h * scale : this.faceH;
+            const anchorCy = (anchorY + anchorH / 2) * k;
+            top = Math.round(185 - anchorCy);
+        }
+        this.bodyPixelW = Math.max(1, Math.round(this.bodyW * k));
+        this.bodyPixelH = Math.max(1, Math.round(this.bodyH * k));
+        this.bodyLeft = Math.round((336 - this.bodyPixelW) / 2);
+        this.bodyTop = top;
+        this.faceX = Math.round(this.faceX * k);
+        this.faceY = Math.round(this.faceY * k);
+        this.faceScaledW = Math.max(1, Math.round(this.faceW * k));
+        this.faceScaledH = Math.max(1, Math.round(this.faceH * k));
+    },
+
+    // 立绘切换
+    lastlh() {
+        if (!this.characters.length) return;
+        this.charIndex = (this.charIndex - 1 + this.characters.length) % this.characters.length;
+        this.bodyIndex = 0;
+        this.faceIndex = 0;
+        this.updateChar();
+    },
+    enterlh() {
+        if (!this.characters.length) return;
+        this.charIndex = (this.charIndex + 1) % this.characters.length;
+        this.bodyIndex = 0;
+        this.faceIndex = 0;
+        this.updateChar();
+    },
+    lastBody() {
+        const ch = this.characters[this.charIndex];
+        if (!ch || !ch.bodies.length) return;
+        this.bodyIndex = (this.bodyIndex - 1 + ch.bodies.length) % ch.bodies.length;
+        this.updateChar();
+    },
+    enterBody() {
+        const ch = this.characters[this.charIndex];
+        if (!ch || !ch.bodies.length) return;
+        this.bodyIndex = (this.bodyIndex + 1) % ch.bodies.length;
+        this.updateChar();
+    },
+    lastFace() {
+        if (!this.poseFaces.length) return;
+        this.faceIndex = (this.faceIndex - 1 + this.poseFaces.length) % this.poseFaces.length;
+        this.updateChar();
+    },
+    enterFace() {
+        if (!this.poseFaces.length) return;
+        this.faceIndex = (this.faceIndex + 1) % this.poseFaces.length;
+        this.updateChar();
+    },
+
+    lastPos() {
+        this.viewMode = (this.viewMode - 1 + 4) % 4;
+        this.updateChar();
+    },
+    enterPos() {
+        this.viewMode = (this.viewMode + 1) % 4;
+        this.updateChar();
+    },
+
+    lastcgb() {
+        if (!this.backgrounds.length) return;
+        this.bgIndex = (this.bgIndex - 1 + this.backgrounds.length) % this.backgrounds.length;
+        this.currentBg = this.backgrounds[this.bgIndex];
+    },
+    entercgb() {
+        if (!this.backgrounds.length) return;
+        this.bgIndex = (this.bgIndex + 1) % this.backgrounds.length;
+        this.currentBg = this.backgrounds[this.bgIndex];
+    },
+
+    hidlhch() {
+        this.lhchshow = !this.lhchshow;
+    },
+    hidlhui() {
+        this.lhuishow = !this.lhuishow;
+    }
+};
+</script>
+
+<style>
+.page {
+    background-color: #bbbbbb;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    width: 336px;
+    height: 480px;
+    position: relative;
+    overflow: hidden;
+}
+
+.backgroundimg {
+    position: absolute;
+    width: 336px;
+    height: 480px;
+    top: 0;
+    left: 0;
+    object-fit: cover;
+    z-index: 2;
+}
+
+.lh-wrap {
+    position: absolute;
+    width: 336px;
+    height: 480px;
+    top: 0;
+    left: 0;
+    overflow: visible;
+    z-index: 3;
+}
+
+.char-wrap {
+    position: absolute;
+    overflow: visible;
+    z-index: 10;
+}
+.character {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;   /* 与剧情页一致：尺寸变化时拉伸填充，不按旧框裁切 */
+    z-index: 3;
+}
+
+.faceimg {
+    position: absolute;
+    z-index: 4;
+}
+
+.bt {
+    position: absolute;
+    bottom: 0;
+    z-index: 10;
+}
+
+.hd {
+    position: absolute;
+    top: 0;
+    z-index: 10;
+}
+
+.header {
+    position: relative;
+    z-index: 10;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    margin-bottom: 20px;
+}
+
+.title {
+    margin-top: 20px;
+    font-size: 36px;
+    color: #ebebeb;
+    font-weight: bold;
+}
+
+.info-container {
+    position: absolute;
+    flex-direction: column;
+    align-items: center;
+    bottom: 20px;
+    z-index: 10;
+}
+
+.info-text {
+    font-size: 16px;
+    color: #c0c0c0;
+    text-align: center;
+    margin: 2px;
+}
+
+/* 按钮从上到下的顺序必须与文字一致：背景 → 角色 → 身体 → 表情 → 位置 */
+.last-btn1 { position: absolute; left: 15px; bottom: 295px; z-index: 10; }
+.enter-btn1 { position: absolute; right: 15px; bottom: 295px; z-index: 10; }
+.last-btn { position: absolute; left: 15px; bottom: 225px; z-index: 10; }
+.enter-btn { position: absolute; right: 15px; bottom: 225px; z-index: 10; }
+.last-btn2 { position: absolute; left: 15px; bottom: 155px; z-index: 10; }
+.enter-btn2 { position: absolute; right: 15px; bottom: 155px; z-index: 10; }
+.last-btn3 { position: absolute; left: 15px; bottom: 85px; z-index: 10; }
+.enter-btn3 { position: absolute; right: 15px; bottom: 85px; z-index: 10; }
+.last-btn4 { position: absolute; left: 15px; bottom: 15px; z-index: 10; }
+.enter-btn4 { position: absolute; right: 15px; bottom: 15px; z-index: 10; }
+.back-btn { position: absolute; top: 15px; left: 15px; z-index: 10; }
+
+
+/* 数据加载中：屏幕正中央，白色半透明粗体大字 */
+.loading-mask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 336px;
+    height: 480px;
+    justify-content: center;
+    align-items: center;
+    z-index: 30;
+}
+.loading-text {
+    font-size: 38px;
+    font-weight: bold;
+    color: rgba(255, 255, 255, 0.25);
+}
+
+.page-transition-mask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 336px;
+    height: 480px;
+    background-color: #000000;
+    z-index: 3000;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+}
+
+</style>
