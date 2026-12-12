@@ -17,7 +17,7 @@
       <text class="mid" onclick="more" if="{{uishow}}">更多</text>
 
     </div>
-    <image class="bc" src="/common/bcgi/空_夕空.jpg" if="{{!uishow}}"></image>
+    <image class="bc" src="/common/bg/空_夕空.jpg" if="{{!uishow}}"></image>
     <image class="reset2" src="/common/reset.png" onclick="reset" if="{{!uishow}}"></image> 
     <image class="background2" src="/common/title_bg.jpg" onclick="hidui" if="{{!uishow}}"></image>
 
@@ -33,18 +33,24 @@
       </scroll>
     </div>
 
+    <!-- 页面切换遮罩（fx 风格横向布帘） -->
+    <div class="page-transition-mask" if="{{maskVisible}}" style="left: {{maskX}}px;"></div>
   </div>
 </template>
 
 <script>
-import app from '@system.app' 
+import app from '@system.app'
 import storage from '@system.storage'
-import router from '@system.router' 
+import router from '@system.router'
 import prompt from '@system.prompt'
+import { initMask, enterPage, goPage, replacePage, resetNav } from '../../common/nav.js'
+import { readSaveSlots } from '../../common/saveSlots.js'
 
 
 export default {
   data: {
+  maskVisible: false,
+  maskX: 0,
   uishow:true,
   readProgress: 1,
   // 存档数据 - 改为动态数组
@@ -84,6 +90,10 @@ export default {
     this.uishow = !this.uishow;
   },
   
+  onInit() {
+      initMask(this);
+  },
+
   async onShow(){
     // 检查是否为初次启动，并自动跳转 about 页面（仅执行一次）
     this.checkFirstLaunch();
@@ -98,16 +108,15 @@ export default {
         
         if (!isNaN(savedIndex) && savedIndex >= 0 && savedIndex < this.bgList.length) {
           this.bgIndex = savedIndex;
-          console.log('使用保存的背景索引:', this.bgIndex);
         } else {
-          console.log('背景索引无效，使用默认值0');
+          // 未设置或无效(首次启动), 用默认背景 0
           this.bgIndex = 0;
         }
         
         // 更新背景显示
         this.updateBackground();
       },
-      fail: (err) => {
+      fail: () => {
         console.log('未找到背景设置，使用默认值');
         this.updateBackground(); // 使用默认背景
       }
@@ -125,67 +134,25 @@ export default {
       }
     })
     
-    // 3. 加载存档数据
-    await this.loadSaveSlots();
+    // 存档槽在点“读取存档”时再加载，首页不再为它等待
+    enterPage(this);
   },
 
-  // 加载存档位数据
-  async loadSaveSlots(){ 
+  onHide() {
+    resetNav(this);
+  },
+
+  // 加载存档位数据（打开面板时调用；只读一个 JSON key）
+  async loadSaveSlots(){
+    if (this._loadingSaveSlots) return;
+    this._loadingSaveSlots = true;
     try {
-      // 加载存档位数量
-      const saveSlotsData = await new Promise((resolve) => {
-        storage.get({
-          key: 'saveSlots',
-          success: (data) => {
-            if (data) {
-              try {
-                const slots = JSON.parse(data);
-                resolve(slots);
-              } catch (e) {
-                resolve(null);
-              }
-            } else {
-              resolve(null);
-            }
-          },
-          fail: () => {
-            resolve(null);
-          }
-        });
-      });
-      
-      if (saveSlotsData && Array.isArray(saveSlotsData)) {
-        this.saveSlots = saveSlotsData;
-      }
-      
-      // 加载每个存档的具体数据
-      const loadPromises = [];
-      
-      for(let i = 0; i < this.saveSlots.length; i++) {
-        const promise = new Promise((resolve) => {
-          storage.get({ 
-            key: `p${i + 1}`,
-            success: (data) => { 
-              const progress = Number(data) || 1;
-              this.saveSlots[i].progress = progress;
-              this.saveSlots[i].text = progress === 1 ? "空" : `进度${progress}`;
-              resolve(true);
-            }, 
-            fail: (error) => { 
-              console.log(`存档${i + 1}读取失败:`, error);
-              this.saveSlots[i].progress = 1;
-              this.saveSlots[i].text = "空";
-              resolve(false);
-            } 
-          }); 
-        });
-        loadPromises.push(promise);
-      }
-      
-      await Promise.all(loadPromises);
+      this.saveSlots = await readSaveSlots();
       console.log(`加载了${this.saveSlots.length}个存档位`);
     } catch (error) {
       console.error('加载存档时出错:', error);
+    } finally {
+      this._loadingSaveSlots = false;
     }
   },
 
@@ -214,77 +181,71 @@ export default {
     this.bg = this.bgList[index];
   },
   
-  // 加载指定存档
-  loadSlot(slotIndex){ 
+  // 加载指定存档（从统一 JSON key 读取）
+  async loadSlot(slotIndex){
     console.log('加载存档:', slotIndex);
-    storage.get({
-      key: `p${slotIndex}`,
-      success: (data) => {
-        const savedProgress = Number(data) || 1;
-        console.log(`从存档${slotIndex}读取进度:`, savedProgress);
-        
+    try {
+      const slots = await readSaveSlots();
+      const slot = slots[slotIndex - 1];
+      const savedProgress = (slot && slot.progress) || 1;
+      console.log(`从存档${slotIndex}读取进度:`, savedProgress);
+      // 必须等 readProgress 写入完成再进 detail，否则 onShow 可能读到旧进度
+      await new Promise((resolve) => {
         storage.set({
           key: 'readProgress',
           value: savedProgress.toString(),
-          success: () => console.log('进度设置成功'),
-          fail: (error) => console.error('进度设置失败:', error)
+          success: resolve,
+          fail: (error) => { console.error('进度设置失败:', error); resolve(); }
         });
-        
-        router.replace({
-          uri:'pages/detail'
-        })
-        this.loadShow = false;
-      },
-      fail: (error) => {
-        console.error(`读取存档${slotIndex}失败:`, error);
-        prompt.showToast({
-          message: '加载失败',
-          duration: 2000
-        });
-      }
-    });
+      });
+      this.loadShow = false;
+      replacePage(this, 'pages/detail', null, 'forward');
+    } catch (error) {
+      console.error(`读取存档${slotIndex}失败:`, error);
+      prompt.showToast({
+        message: '加载失败',
+        duration: 2000
+      });
+    }
   },
-  
+
   about(){
-    router.push({
-      uri:'pages/about',
-    })
+    goPage(this, 'pages/about');
   },
 
   settings(){
-    router.push({
-      uri:'pages/settings',
-    })
+    goPage(this, 'pages/settings');
   },
   more(){
-    router.push({
-      uri:'pages/more',
-    })
+    goPage(this, 'pages/more');
   },
   die(){
     app.terminate();
   },
-  start(){
+  async start(){
     this.loadingp();
-    storage.set({
-      key: 'readProgress',
-      value: JSON.stringify( 1 ),
-      success: () => console.log('进度重置成功'),
-      fail: (error) => console.error('进度重置失败:', error)
+    await new Promise((resolve) => {
+      storage.set({
+        key: 'readProgress',
+        value: '1',
+        success: () => { console.log('进度重置成功'); resolve(); },
+        fail: (error) => { console.error('进度重置失败:', error); resolve(); }
+      });
     });
-    router.replace({
-      uri:'pages/detail'
-    })
+    // 新游戏：清空上一次的选项记录，否则路线 flag 会串到本周目
+    await new Promise((resolve) => {
+      storage.delete({ key: 'branchChoices', success: resolve, fail: resolve });
+    });
+    replacePage(this, 'pages/detail', null, 'forward');
   },
 
   lastStart(){
     this.loadingp();
-    router.replace({
-      uri:'pages/detail'
-    })
+    replacePage(this, 'pages/detail', null, 'forward');
   },
   loadProccess(){
       this.loadShow = true;
+      this.loadSaveSlots();
   },
   unloadProccess(){
       this.loadShow = false;
@@ -343,6 +304,20 @@ export default {
   justify-content: flex-start;
   align-items: center;
   margin: auto;
+  position: relative;
+}
+/* 页面切换遮罩（fx 风格横向布帘） */
+.page-transition-mask {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 336px;
+  height: 480px;
+  background-color: #000000;
+  z-index: 3000;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
 }
 .about{
   background-color: rgba(255, 255, 255, 0);
@@ -358,6 +333,8 @@ export default {
 }
 .background{
   top:0px;
+  left:0px;
+  width:336px;
   position: absolute;
 }
 .background2{
@@ -373,7 +350,7 @@ export default {
   position: absolute;
 }
 .logo{
-  top: 95px;
+  top: 100px;
 }
 .settings{
   background-color: rgba(255, 255, 255, 0);

@@ -1,0 +1,8 @@
+node_modules/
+build/
+dist/
+sign/
+.vscode/
+*.rpk
+.DS_Store
+Thumbs.db

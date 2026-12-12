@@ -1,0 +1,297 @@
+<template>
+    <div class="page">
+        <img class="bcg" src="/common/bg/空_夕空.jpg" />
+
+        <!-- 初始 currentCG 为空：不渲染 image，否则空 src 会触发 onerror，
+             重试定时器可能在 CG 加载成功后又把 src 清空，留下黑底感叹号占位符 -->
+        <image class="cgimg" src="{{currentCG}}" if="{{currentCG}}" onclick="hidcgui"
+               onload="onCgLoaded" onerror="onCgError"></image>
+
+        <img class="bt" src="/common/bt.png" if="{{cguishow}}" />
+        <img class="hd" src="/common/hd.png" if="{{cguishow}}" />
+        <div class="header">
+            <text class="title" if="{{cguishow}}">CG鉴赏</text>
+        </div>
+        <div class="info-container" if="{{cguishow}}">
+            <text class="info-text">组: {{cgGroupIndex + 1}}/{{cgGroupCount}} {{currentGroupName}}</text>
+            <text class="info-text">变体: {{cgVariantIndex + 1}}/{{currentGroupVariants}}</text>
+        </div>
+
+        <!-- 组切换 -->
+        <img class="last-btn" src="/common/back.png" if="{{cguishow}}" onclick="lastcgGroup" />
+        <img class="enter-btn" src="/common/go.png" if="{{cguishow}}" onclick="entercgGroup" />
+        <!-- 变体切换 -->
+        <img class="last-btn2" src="/common/back.png" if="{{cguishow}}" onclick="lastcgVariant" />
+        <img class="enter-btn2" src="/common/go.png" if="{{cguishow}}" onclick="entercgVariant" />
+
+        <img class="back-btn" src="/common/back.png" onclick="back" if="{{cguishow}}" />
+
+        <!-- 数据加载中提示（遮罩层之下，数据就绪后隐藏） -->
+        <div class="loading-mask" if="{{loading}}">
+            <text class="loading-text">加载中</text>
+        </div>
+
+        <!-- 页面切换遮罩（fx 风格横向布帘） -->
+        <div class="page-transition-mask" if="{{maskVisible}}" style="left: {{maskX}}px;">
+</div>
+    </div>
+</template>
+
+<script>
+import file from '@system.file'
+import { initMask, enterPage, afterMask, goBack as navBack, resetNav } from '../../common/nav.js'
+
+export default {
+    data: {
+        maskVisible: false,
+        maskX: 0,
+        cguishow: true,
+        cgGroupCount: 0, cgGroupIndex: 0, cgVariantIndex: 0,
+        currentCG: '', currentGroupName: '', currentGroupVariants: 0,
+        loading: true
+    },
+
+    onInit() {
+        initMask(this);
+        this.cgGroups = [];
+        this._dataLoaded = false;
+    },
+
+    onShow() {
+        enterPage(this);
+        if (!this._dataLoaded) {
+            this._dataLoaded = true;
+            afterMask(this, () => this.loadRules());
+        }
+    },
+
+    onHide() {
+        this.clearLoadingTimer();
+        resetNav(this);
+    },
+
+    onDestroy() {
+        // 页面销毁：释放 CG 图鉴 JSON 与图片引用
+        this.clearLoadingTimer();
+        this.cgGroups = [];
+        this.currentCG = '';
+        resetNav(this);
+    },
+
+    back() {
+        navBack(this);
+    },
+
+    loadRules() {
+        let attempt = 0;
+        const read = () => {
+            file.readText({
+                uri: '/common/cg_groups.txt',
+                success: (data) => {
+                    try {
+                        const txt = typeof data === 'string' ? data : (data.text || '');
+                        const groups = JSON.parse(txt);
+                        this.cgGroups = Array.isArray(groups) ? groups : (groups.cg_groups || []);
+                        this.cgGroupCount = this.cgGroups.length;
+                        this.updateCG();
+                        this.finishLoading();
+                    } catch (e) {
+                        console.error('CG鉴赏规则解析失败:', e);
+                        this.finishLoading();
+                    }
+                },
+                fail: (err) => {
+                    if (attempt < 2) { attempt++; setTimeout(read, 300); return; }
+                    console.error('CG鉴赏规则加载失败:', err);
+                    this.finishLoading();
+                }
+            });
+        };
+        read();
+    },
+
+    armLoadingFallback() {
+        this.clearLoadingTimer();
+        this._loadingTimer = setTimeout(() => this.finishLoading(), 1200);
+    },
+    clearLoadingTimer() {
+        if (this._loadingTimer) { clearTimeout(this._loadingTimer); this._loadingTimer = null; }
+    },
+    finishLoading() {
+        this.clearLoadingTimer();
+        if (this.loading) this.loading = false;
+    }, 
+    onCgLoaded() { this._imgRetry = 0; this.finishLoading(); },
+    onCgError(e) {
+        // 空 src（页面刚创建）不是真正的加载失败，忽略即可
+        const img = this.currentCG;
+        if (!img) { this.finishLoading(); return; }
+        this._imgRetry = (this._imgRetry || 0) + 1;
+        if (this._imgRetry <= 2) {
+            this.currentCG = '';
+            // 只有期间没有切到别的图时才恢复，避免把已加载的新图清掉
+            setTimeout(() => {
+                if (this.currentCG === '') this.currentCG = img;
+            }, 250);
+            return;
+        }
+        this.finishLoading();
+    },
+
+    updateCG() {
+        const g = this.cgGroups[this.cgGroupIndex];
+        if (!g) return;
+        this.currentGroupName = g.name;
+        this.currentGroupVariants = g.files.length;
+        if (this.cgVariantIndex >= g.files.length) this.cgVariantIndex = 0;
+        this.currentCG = '/common/evig/' + g.files[this.cgVariantIndex];
+    },
+
+    // CG 组切换
+    lastcgGroup() {
+        if (!this.cgGroups.length) return;
+        this.cgGroupIndex = (this.cgGroupIndex - 1 + this.cgGroups.length) % this.cgGroups.length;
+        this.cgVariantIndex = 0;
+        this.updateCG();
+    },
+    entercgGroup() {
+        if (!this.cgGroups.length) return;
+        this.cgGroupIndex = (this.cgGroupIndex + 1) % this.cgGroups.length;
+        this.cgVariantIndex = 0;
+        this.updateCG();
+    },
+    // CG 变体切换
+    lastcgVariant() {
+        const g = this.cgGroups[this.cgGroupIndex];
+        if (!g || !g.files.length) return;
+        this.cgVariantIndex = (this.cgVariantIndex - 1 + g.files.length) % g.files.length;
+        this.updateCG();
+    },
+    entercgVariant() {
+        const g = this.cgGroups[this.cgGroupIndex];
+        if (!g || !g.files.length) return;
+        this.cgVariantIndex = (this.cgVariantIndex + 1) % g.files.length;
+        this.updateCG();
+    },
+
+    hidcgui() {
+        this.cguishow = !this.cguishow;
+    }
+};
+</script>
+
+<style>
+.page {
+    background-color: #000000;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    width: 336px;
+    height: 480px;
+    position: relative;
+    overflow: hidden;
+}
+
+.bcg {
+    position: absolute;
+    width: 336px;
+    height: 480px;
+    top: 0;
+    left: 0;
+    z-index: -1;
+    object-fit: cover;
+}
+
+.cgimg {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    top: 0;
+    left: 0;
+    object-fit: contain;
+    background-color: #000000;
+    z-index: 1;
+}
+
+.bt {
+    position: absolute;
+    bottom: 0;
+    z-index: 10;
+}
+
+.hd {
+    position: absolute;
+    top: 0;
+    z-index: 10;
+}
+
+.header {
+    position: relative;
+    z-index: 10;
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    margin-bottom: 20px;
+}
+
+.title {
+    margin-top: 20px;
+    font-size: 36px;
+    color: #ebebeb;
+    font-weight: bold;
+}
+
+.info-container {
+    position: absolute;
+    flex-direction: column;
+    align-items: center;
+    bottom: 20px;
+    z-index: 10;
+}
+
+.info-text {
+    font-size: 16px;
+    color: #c0c0c0;
+    text-align: center;
+    margin: 2px;
+}
+
+.last-btn { position: absolute; left: 15px; bottom: 15px; z-index: 10; }
+.enter-btn { position: absolute; right: 15px; bottom: 15px; z-index: 10; }
+.last-btn2 { position: absolute; left: 15px; bottom: 85px; z-index: 10; }
+.enter-btn2 { position: absolute; right: 15px; bottom: 85px; z-index: 10; }
+.back-btn { position: absolute; top: 15px; left: 15px; z-index: 10; }
+
+
+/* 数据加载中：屏幕正中央，白色半透明粗体大字 */
+.loading-mask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 336px;
+    height: 480px;
+    justify-content: center;
+    align-items: center;
+    z-index: 30;
+}
+.loading-text {
+    font-size: 38px;
+    font-weight: bold;
+    color: rgba(255, 255, 255, 0.25);
+}
+
+.page-transition-mask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 336px;
+    height: 480px;
+    background-color: #000000;
+    z-index: 3000;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+}
+
+</style>

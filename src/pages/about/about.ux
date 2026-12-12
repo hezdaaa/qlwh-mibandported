@@ -1,6 +1,6 @@
 <template> 
     <div class="page" onswipe="noax"> 
-      <img class="bcg" src="/common/bcgi/空_夕空.jpg"></img> 
+      <img class="bcg" src="/common/bg/空_夕空.jpg"></img> 
       <img class="bt" src="/common/bt.png"></img> 
       <img class="hd" src="/common/hd.png"></img> 
       
@@ -12,8 +12,9 @@
         <div class="content">
           <text class="app-name">千恋 * 万花</text> 
           <text class="subtitle">小米手环移植版</text>  
+          <text class="subtitle">by-hezdaaa</text>  
           
-          <text class="section-title" if="{{isFirstVisit}}" >初次游玩前请仔细阅读以下内容！阅读完毕后即可开始游戏！</text> 
+          <text class="section-title" if="{{loaded && isFirstVisit}}" >初次游玩前请仔细阅读以下内容！阅读完毕后即可开始游戏！</text> 
 
           <div class="section-divider"></div>
           
@@ -39,90 +40,112 @@
           </div>
           <div class="instruction-item">
             <text class="bullet">•</text>
-            <text class="instruction-text">上滑隐藏菜单</text>
+            <text class="instruction-text">右滑隐藏菜单</text>
           </div>
           
           <div class="section-divider"></div>
           
           <div class="update-info">
             <text class="info-text">有问题记得提出反馈</text> 
-            <text class="info-text">完整安装包进入qq群或在github链接获取</text> 
-            <text class="info-text"></text> 
-            <text class="info-text">出现无文字的解决方案：进入设置页面调整字体粗体即可</text> 
-            <text class="info-text">如果是动不了的就快速插拔充电器以重启设备</text> 
-            <text class="info-text"></text> 
-            <text class="info-text">完整安装包有14mb，手环解压后21mb。</text> 
-            <text class="info-text"></text> 
-            <text class="info-text">攻略教程：BV1SmvCepE9X</text> 
+            <text class="info-text">完整安装包进入qq群获取</text> 
             <text class="info-text"></text> 
             <text class="info-text">注：本快应用为非官方移植</text> 
           </div>
           
           <div class="contact-section">
             <text class="section-title">Q群</text> 
-            <text class="highlight-text">224262549</text> 
-            <text class="info-text">GitHub开源：https://github.com/hezdaaa/qlwh-mibandported</text> 
+            <text class="highlight-text">224262549</text>  
           </div>
 
           <div class="original-info">
             <text class="info-text">移植自视觉小说</text> 
             <text class="app-name">千恋 * 万花</text> 
-            <text class="app-name">非常感谢 ppc & liuyuze61 !!</text> 
             <text class="fun-text">Ciallo～(∠ ·ω< )⌒★</text> 
           </div>
-          <div class="update-info"  if="{{isFirstVisit}}"  >
+          <div class="update-info"  if="{{loaded && isFirstVisit}}"  >
             <text class="info-text">请先进入设置页面调整字体粗细等设置</text> 
           </div>
         </div>
         <!-- 初次访问时显示的底部按钮 -->
-        <text class="acknowledge-btn" if="{{isFirstVisit}}"  onclick="acknowledge">我已知晓</text>
+        <text class="acknowledge-btn" if="{{loaded && isFirstVisit}}"  onclick="acknowledge">我已知晓</text>
       <text class="title"></text> 
       </scroll>
       
       <!-- 左上角返回按钮：仅非初次访问时显示 -->
-      <img class="back-btn" src="/common/back.png" onclick="back" if="{{!isFirstVisit}}"></img> 
-    </div> 
-  </template> 
-  
-  <script> 
-  import router from '@system.router'
+      <img class="back-btn" src="/common/back.png" onclick="back" if="{{loaded && !isFirstVisit}}"></img>
+
+      <!-- 页面切换遮罩（fx 风格横向布帘） -->
+      <div class="page-transition-mask" if="{{maskVisible}}" style="left: {{maskX}}px;">
+</div>
+    </div>
+  </template>
+
+  <script>
   import storage from '@system.storage'
-  
-  export default { 
-    data: { 
+  import { initMaskHold, releaseMask, enterPage, goBack as navBack, replacePage, resetNav } from '../../common/nav.js'
+
+  export default {
+    data: {
+      maskVisible: false,
+      maskX: 0,
       build: false,
+      loaded: false,        // 存储读取完成前不渲染任何引导内容，避免闪烁
       isFirstVisit: true    // 默认为初次访问，待读取存储后更新
-    }, 
+    },
     noax() {
       console.log('swipe event prevented');
     },
     onInit() {
+      // 页面创建时先立刻用遮罩盖住（不播放移动动画），
+      // 防止新页面首帧没有遮罩时闪出内容。
+      initMaskHold(this);
+      this._maskInited = false;
+      this._decided = false;
+      // 兜底：storage 迟迟不回调时也能进入页面（默认按初次访问处理）
+      this._maskFallback = setTimeout(() => this.decideFirstVisit(true), 600);
       // 读取是否已访问过 about 页面
       storage.get({
         key: 'about_visited2',
-        success: (data) => {
-          if (data === 'true') {
-            this.isFirstVisit = false;  
-          } else {
-            this.isFirstVisit = true; 
-          }
-        },
-        fail: () => {
-          // 读取失败（键不存在），视为初次访问
-          this.isFirstVisit = true;
-        }
+        success: (data) => this.decideFirstVisit(String(data) !== 'true'),
+        fail: () => this.decideFirstVisit(true)
       });
     },
-    
-    back() { 
-      router.back({ 
-        uri: 'pages/index'
-      }) 
+
+    // “是否初次访问”只判定一次：先到的回调/兜底生效，后到的绝不改内容，
+    // 否则引导内容会在遮罩移动期间出现/消失（就是之前那个闪烁）
+    decideFirstVisit(first) {
+      if (this._decided) return;
+      this._decided = true;
+      this.isFirstVisit = first === true;
+      this.loaded = true;
+      if (this._maskFallback) { clearTimeout(this._maskFallback); this._maskFallback = null; }
+      this.startMask();
     },
-    setting() { 
-      router.replace({ 
-        uri: 'pages/settings'
-      }) 
+
+    // 内容定稿后，再执行页面切换遮罩（releaseMask 会启动移出动画）
+    startMask() {
+      if (this._maskInited) return;
+      this._maskInited = true;
+      releaseMask(this);
+    },
+
+    onShow() {
+      this._isVisible = true;
+      // 第一次进入由 startMask/releaseMask 启动动画，这里不能再调 enterPage，
+      // 否则会把刚启动的移动动画停掉；之后返回本页才走正常页面切换。
+      if (this._shownOnce) enterPage(this);
+      this._shownOnce = true;
+    },
+
+    onHide() {
+      resetNav(this);
+    },
+
+    back() {
+      navBack(this);
+    },
+    setting() {
+      replacePage(this, 'pages/settings', null, 'forward');
     },
     acknowledge() {
       // 标记已访问
@@ -305,4 +328,18 @@
     border-radius: 30px;
     text-align: center;
   }
-  </style>
+
+  /* 页面切换遮罩（fx 风格横向布帘） */
+  .page-transition-mask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 336px;
+    height: 480px;
+    background-color: #000000;
+    z-index: 3000;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+  }
+</style>

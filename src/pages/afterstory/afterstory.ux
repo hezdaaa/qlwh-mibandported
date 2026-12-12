@@ -1,0 +1,484 @@
+<template>
+    <div class="page">
+        <img class="bcg" src="/common/bg/空_夕空.jpg"></img>
+        <img class="bt" src="/common/bt.png"></img>
+        <img class="hd" src="/common/hd.png"></img>
+
+        <!-- 立绘图层（实时拼装：身体 + 表情，与剧情页同一套写法）
+             切换角色时用两层做横向滑动：当前层与辅助层同速移动 -->
+        <div class="character-container" if="{{characterimg}}" style="left: {{curDx}}px;">
+            <div class="char-wrap" style="left: {{bodyLeft}}px; top: {{bodyTop}}px; width: {{bodyPixelW}}px; height: {{bodyPixelH}}px;">
+                <image class="characterimg" src="{{characterimg}}"
+                       style="width: {{bodyPixelW}}px; height: {{bodyPixelH}}px;"
+                       onload="onSpriteLoaded" onerror="onSpriteError"></image>
+                <image class="faceimg" src="{{faceimg}}" if="{{faceimg}}"
+                       style="left: {{facex}}px; top: {{facey}}px; width: {{facePixelW}}px; height: {{facePixelH}}px;"
+                       onerror="onFaceError"></image>
+            </div>
+        </div>
+        <div class="character-container" if="{{showNext && nextImg}}" style="left: {{nextDx}}px;">
+            <div class="char-wrap" style="left: {{nextBodyLeft}}px; top: {{nextBodyTop}}px; width: {{nextBodyW}}px; height: {{nextBodyH}}px;">
+                <image class="characterimg" src="{{nextImg}}"
+                       style="width: {{nextBodyW}}px; height: {{nextBodyH}}px;"></image>
+                <image class="faceimg" src="{{nextFace}}" if="{{nextFace}}"
+                       style="left: {{nextFaceX}}px; top: {{nextFaceY}}px; width: {{nextFaceW}}px; height: {{nextFaceH}}px;"></image>
+            </div>
+        </div>
+
+        <div class="header1">
+            <text class="title">后日谈</text>
+        </div>
+        <text class="mid1">{{currentName}}</text>
+        <div class="startBtn">
+            <text class="startText" onclick="loadStart(currentStart)">开始</text>
+        </div>
+
+        <!-- 角色切换 -->
+        <img class="last-btn" src="/common/back.png" onclick="last"></img>
+        <img class="enter-btn" src="/common/go.png" onclick="enter"></img>
+
+        <!-- 返回按钮 -->
+        <img class="back-btn" src="/common/back.png" onclick="back"></img>
+
+        <!-- 数据加载中提示（遮罩层之下，数据就绪后隐藏） -->
+        <div class="loading-mask" if="{{loading}}">
+            <text class="loading-text">加载中</text>
+        </div>
+
+        <!-- 页面切换遮罩（fx 风格横向布帘） -->
+        <div class="page-transition-mask" if="{{maskVisible}}" style="left: {{maskX}}px;">
+</div>
+    </div>
+</template>
+
+<script>
+import storage from '@system.storage'
+import file from '@system.file'
+import { initMask, enterPage, afterMask, goPage, goBack as navBack, resetNav } from '../../common/nav.js'
+import { resolveCharacterSprite } from '../detail/character.js'
+
+export default {
+    data: {
+        maskVisible: false,
+        maskX: 0,
+        currentName: '芳乃',
+        currentStart: 52413,
+        characterimg: '',
+        faceimg: '',
+        facex: 0, facey: 0, facew: 0, faceh: 0, facePixelW: 1, facePixelH: 1,
+        bodyW: 100, bodyH: 480, bodyPixelW: 100, bodyPixelH: 480, bodyLeft: 0, bodyTop: 60,
+        curDx: 0, nextDx: 0, showNext: false,
+        nextImg: '', nextFace: '', nextFaceX: 0, nextFaceY: 0, nextFaceW: 1, nextFaceH: 1,
+        nextBodyW: 100, nextBodyH: 480, nextBodyLeft: 0, nextBodyTop: 60,
+        loading: true
+    },
+
+    onInit() {
+        initMask(this);
+        // 非界面状态用普通实例属性
+        this.character = 1;
+        this.characterData = null;
+        this.heroineData = {
+            1: { name: '芳乃', ref: '芳乃?dress=私服&pose=1&face=01', startPage: 52413, zoom: 58 },
+            2: { name: '茉子', ref: '茉子?dress=私服&pose=1&face=01', startPage: 53123, zoom: 58 },
+            3: { name: '丛雨', ref: 'ムラサメ?dress=私服&pose=1&face=01', startPage: 53730, zoom: 58 },
+            4: { name: '蕾娜', ref: 'レナ?dress=私服&pose=1&face=01', startPage: 54499, zoom: 58 },
+            5: { name: '小春', ref: '小春?dress=私服&pose=1&face=01', startPage: 54938, zoom: 58 },
+            6: { name: '芦花', ref: '芦花?dress=私服&pose=1&face=01', startPage: 55382, zoom: 58 }
+        };
+        this._dataLoaded = false;
+    },
+
+    onShow() {
+        enterPage(this);
+        if (!this._dataLoaded) {
+            this._dataLoaded = true;
+            afterMask(this, () => this.loadCharacterData());
+        }
+    },
+
+    onHide() {
+        this.clearLoadingTimer();
+        if (this._slideTimer) { clearTimeout(this._slideTimer); this._slideTimer = null; }
+        this.animating = false;
+        this.showNext = false;
+        this.curDx = 0;
+        this.nextDx = 0;
+        resetNav(this);
+    },
+
+    onDestroy() {
+        // 页面销毁：释放立绘 JSON 与图片引用
+        this.clearLoadingTimer();
+        if (this._slideTimer) { clearTimeout(this._slideTimer); this._slideTimer = null; }
+        this.characterData = null;
+        this.characterimg = '';
+        this.faceimg = '';
+        this.nextImg = '';
+        this.nextFace = '';
+        this.loading = false;
+        resetNav(this);
+    },
+
+    back() {
+        navBack(this);
+    },
+
+    // 载入立绘合成数据（char_data.txt）；读取失败自动重试 2 次
+    loadCharacterData() {
+        let attempt = 0;
+        const read = () => {
+            file.readText({
+                uri: '/common/char_data.txt',
+                success: (data) => {
+                    try {
+                        this.characterData = JSON.parse(typeof data === 'string' ? data : (data.text || '{}'));
+                        this.updateSprite();
+                        // 初版时机：数据就绪即隐藏“加载中”
+                        this.finishLoading();
+                    } catch (e) {
+                        console.error('立绘数据解析失败:', e);
+                        this.finishLoading();
+                    }
+                },
+                fail: (err) => {
+                    // 后日谈数据读取失败重试 10 次
+                    if (attempt < 10) { attempt++; setTimeout(read, 400); return; }
+                    console.error('立绘数据加载失败:', err);
+                    this.finishLoading();
+                }
+            });
+        };
+        read();
+    },
+
+    // “加载中”要等立绘图片真正 onload 后才消失；这里做超时兜底
+    armLoadingFallback() {
+        this.clearLoadingTimer();
+        this._loadingTimer = setTimeout(() => this.finishLoading(), 1200);
+    },
+    clearLoadingTimer() {
+        if (this._loadingTimer) { clearTimeout(this._loadingTimer); this._loadingTimer = null; }
+    },
+    finishLoading() {
+        this.clearLoadingTimer();
+        if (this.loading) this.loading = false;
+    },
+    onSpriteLoaded() { this.finishLoading(); },
+    onSpriteError() {
+        this._spriteRetry = (this._spriteRetry || 0) + 1;
+        if (this._spriteRetry <= 10) {
+            const img = this.characterimg;
+            this.characterimg = '';
+            setTimeout(() => { this.characterimg = img; }, 250);
+            return;
+        }
+        this.finishLoading();
+    },
+    onFaceError() {
+        const img = this.faceimg;
+        this.faceimg = '';
+        setTimeout(() => { this.faceimg = img; }, 250);
+    },
+
+    // 按当前角色刷新立绘 + 名称 + 起始页
+    updateSprite() {
+        const h = this.heroineData[this.character];
+        if (!h) return;
+        this.currentName = h.name;
+        this.currentStart = h.startPage;
+        this.applyCharacter(h.ref, 100);
+    },
+
+    // 立绘实时拼装；解析规则与播放器共用 character.js
+    applyCharacter(cField, zoomPercent) {
+        if (!cField || !this.characterData) {
+            this.characterimg = '';
+            this.faceimg = '';
+            return;
+        }
+        const sprite = resolveCharacterSprite(this.characterData, cField, zoomPercent);
+        if (!sprite) {
+            this.characterimg = '';
+            this.faceimg = '';
+            return;
+        }
+        this.characterimg = sprite.bodyImg;
+        this.bodyW = sprite.bodyW;
+        this.bodyH = sprite.bodyH;
+        this.bodyPixelW = sprite.bodyPixelW || sprite.bodyW;
+        this.bodyPixelH = sprite.bodyPixelH || sprite.bodyH;
+        this.faceimg = sprite.faceImg;
+        this.facex = sprite.faceX;
+        this.facey = sprite.faceY;
+        this.facew = sprite.faceW;
+        this.faceh = sprite.faceH;
+        this.facePixelW = sprite.facePixelW || sprite.faceW;
+        this.facePixelH = sprite.facePixelH || sprite.faceH;
+        // 与剧情页完全一致：直接用播放器解析的位置（脸锚在屏幕 y≈170）
+        this.bodyLeft = sprite.bodyLeft;
+        this.bodyTop = sprite.bodyTop;
+    },
+
+    // 上一个角色：点击左侧按钮，新立绘从屏幕左侧进入、两者向右移动
+    last() {
+        const n = Object.keys(this.heroineData).length;
+        this.switchTo(this.character > 1 ? this.character - 1 : n, 'left');
+    },
+
+    // 下一个角色：点击右侧按钮，新立绘从屏幕右侧进入、两者向左移动
+    enter() {
+        const n = Object.keys(this.heroineData).length;
+        this.switchTo(this.character < n ? this.character + 1 : 1, 'right');
+    },
+
+    // 切换角色：两层立绘同速横移；动画期间再点，强制结束上一段并开始下一段
+    switchTo(target, dir) {
+        if (this.animating) this.finishSlide();
+        const h = this.heroineData[target];
+        if (!h || !this.characterData) return;
+        const sprite = resolveCharacterSprite(this.characterData, h.ref, 100);
+        if (!sprite) return;
+        this.character = target;
+        this.pendingName = h.name;
+        this.pendingStart = h.startPage;
+        this.nextImg = sprite.bodyImg;
+        this.nextFace = sprite.faceImg;
+        this.nextFaceX = sprite.faceX;
+        this.nextFaceY = sprite.faceY;
+        this.nextFaceW = sprite.facePixelW || sprite.faceW;
+        this.nextFaceH = sprite.facePixelH || sprite.faceH;
+        this.nextBodyW = sprite.bodyPixelW || sprite.bodyW;
+        this.nextBodyH = sprite.bodyPixelH || sprite.bodyH;
+        this.nextBodyLeft = sprite.bodyLeft;
+        this.nextBodyTop = sprite.bodyTop;
+        this.slideDir = dir;
+        this.curDx = 0;
+        this.nextDx = dir === 'right' ? 336 : -336;
+        this.showNext = true;
+        this.animating = true;
+        this.slideStartAt = Date.now();
+        this.stepSlide();
+    },
+    stepSlide() {
+        if (!this.animating) return;
+        if (this._slideTimer) clearTimeout(this._slideTimer);
+        const elapsed = Date.now() - this.slideStartAt;
+        const p = Math.min(1, elapsed / 450);
+        // 更快初速、更慢末速（easeOutCubic）
+        const e = 1 - Math.pow(1 - p, 3);
+        const dir = this.slideDir === 'right' ? 1 : -1;
+        this.curDx = Math.round(-dir * 336 * e);
+        this.nextDx = Math.round(dir * 336 * (1 - e));
+        if (p >= 1) { this.finishSlide(); return; }
+        this._slideTimer = this._slideTimer || null;
+        this._slideTimer = setTimeout(() => this.stepSlide(), 16);
+    },
+    finishSlide() {
+        if (this._slideTimer) { clearTimeout(this._slideTimer); this._slideTimer = null; }
+        // 落定到目标角色
+        if (this.showNext && this.nextImg) {
+            this.characterimg = this.nextImg;
+            this.faceimg = this.nextFace;
+            this.facex = this.nextFaceX;
+            this.facey = this.nextFaceY;
+            this.facePixelW = this.nextFaceW;
+            this.facePixelH = this.nextFaceH;
+            this.bodyPixelW = this.nextBodyW;
+            this.bodyPixelH = this.nextBodyH;
+            this.bodyLeft = this.nextBodyLeft;
+            this.bodyTop = this.nextBodyTop;
+            if (this.pendingName !== undefined) {
+                this.currentName = this.pendingName;
+                this.currentStart = this.pendingStart;
+            }
+        }
+        this.showNext = false;
+        this.animating = false;
+        this.curDx = 0;
+        this.nextDx = 0;
+    },
+
+    // 开始后日谈
+    async loadStart(a) {
+        try {
+            await new Promise((resolve, reject) => {
+                storage.set({
+                    key: 'readProgress',
+                    value: a.toString(),
+                    success: resolve,
+                    fail: reject
+                });
+            });
+            goPage(this, 'pages/detail');
+        } catch (error) {
+            console.error('进度设置失败:', error);
+        }
+    }
+};
+</script>
+
+<style>
+.page {
+    background-color: #bbbbbb;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    width: 336px;
+    height: 480px;
+    position: relative;
+    overflow: hidden;
+}
+
+.bcg {
+    position: absolute;
+    width: 336px;
+    height: 480px;
+    top: 0;
+    left: 0;
+    z-index: -1;
+    object-fit: cover;
+}
+
+.bt {
+    position: absolute;
+    bottom: 0;
+    width: 336px;
+    z-index: 1;
+}
+
+.hd {
+    position: absolute;
+    top: 0;
+    width: 336px;
+    z-index: 1;
+}
+
+.header1 {
+    flex-direction: row;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    margin-top: 20px;
+    margin-bottom: 20px;
+}
+
+.title {
+    font-size: 36px;
+    color: #ebebeb;
+    font-weight: bold;
+}
+
+.mid1 {
+    text-align: center;
+    display: flex;
+    width: 336px;
+    background-color: #fff6e6;
+    font-size: 45px;
+    color: #645f15;
+    font-weight: 800;
+    position: absolute;
+    bottom: 100px;
+}
+
+.startBtn {
+    position: absolute;
+    bottom: 15px;
+    margin-top: 60px;
+    padding: 15px 40px;
+    background-color: rgba(255, 255, 255, 0.85);
+    border-radius: 30px;
+    border: 2px solid #ffffff;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+    z-index: 2;
+}
+
+.startText {
+    font-size: 28px;
+    color: #333;
+    font-weight: 600;
+    letter-spacing: 2px;
+}
+
+.character-container {
+    position: absolute;
+    width: 336px;
+    height: 480px;
+    overflow: hidden;
+    top: 0;
+    left: 0;
+    z-index: 0;
+}
+
+.char-wrap {
+    position: absolute;
+}
+
+.characterimg {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: fill;
+    z-index: 0;
+}
+
+.faceimg {
+    position: absolute;
+    z-index: 1;
+}
+
+.last-btn {
+    position: absolute;
+    left: 15px;
+    bottom: 15px;
+    z-index: 3;
+}
+
+.enter-btn {
+    position: absolute;
+    right: 15px;
+    bottom: 15px;
+    z-index: 3;
+}
+
+.back-btn {
+    position: absolute;
+    left: 15px;
+    top: 15px;
+    z-index: 3;
+}
+
+
+/* 数据加载中：屏幕正中央，白色半透明粗体大字 */
+.loading-mask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 336px;
+    height: 480px;
+    justify-content: center;
+    align-items: center;
+    z-index: 30;
+}
+.loading-text {
+    font-size: 38px;
+    font-weight: bold;
+    color: rgba(255, 255, 255, 0.25);
+}
+
+.page-transition-mask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 336px;
+    height: 480px;
+    background-color: #000000;
+    z-index: 3000;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+}
+
+</style>

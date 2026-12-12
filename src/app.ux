@@ -1,6 +1,17 @@
 <script>
+import { loadFrame60 } from './common/frameRate.js'
+
 export default {
+  // 全局导航状态：页面通过 this.$app.$def.navState 同步读写。
+  // 不能依赖 globalThis 跨页面共享，否则新页面首帧会先露白再盖上黑罩。
+  navState: {
+    anim: null,
+    dir: ''
+  },
+
   onCreate() {
+    // 尽早读取帧率，首屏页面切换就能用对 30/60 的刷新间隔
+    loadFrame60();
     console.log("app created")
   },
   onDestroy() {

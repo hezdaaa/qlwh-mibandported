@@ -1,1 +1,0 @@
-python datamove.py scn

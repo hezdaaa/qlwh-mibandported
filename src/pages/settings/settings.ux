@@ -1,7 +1,7 @@
 <template> 
     <div class="page" onswipe="saveSettings"> 
         
-    <img class="bcg"src="/common/bcgi/空_夕空.jpg"></img> 
+    <img class="bcg"src="/common/bg/空_夕空.jpg"></img> 
     <img class="bt"src="/common/bt.png"></img> 
     <img class="hd"src="/common/hd.png"></img> 
     
@@ -32,7 +32,7 @@
             <slider class="slider" min="500" max="3000" step="100" value="{{autoPlayDelay}}" onchange="updateAutoSpeed"/> 
             <div class="slider-labels">
                 <text class="label">快</text>
-                <text class="current-value">当前速度:{{autoPlayDelay}}ms</text> 
+                <text class="current-value">当前速度:{{autoPlayDelay}}ms</text>
                 <text class="label">慢</text>
             </div>
         </div>
@@ -52,6 +52,22 @@
                 <text class="switch-label2">仅跳过已读文本</text>
                 <switch checked="{{skipOnlyRead}}" class="switch" onchange="onSkipOnlyReadChange"></switch>
             </div>
+            <div class="switch-row">
+                <text class="switch-label2">页面切换动画</text>
+                <switch checked="{{pageTransition}}" class="switch" onchange="onPageTransitionChange"></switch>
+            </div>
+            <div class="switch-row">
+                <text class="switch-label2">自动播放按句长</text>
+                <switch checked="{{smartTiming}}" class="switch" onchange="onSmartTimingChange"></switch>
+            </div>
+            <div class="switch-row">
+                <text class="switch-label2">标点停顿</text>
+                <switch checked="{{punctuationPause}}" class="switch" onchange="onPunctuationPauseChange"></switch>
+            </div>
+            <div class="switch-row">
+                <text class="switch-label2">60帧模式</text>
+                <switch checked="{{frame60}}" class="switch" onchange="onFrame60Change"></switch>
+            </div>
         </div>
 
 
@@ -62,7 +78,7 @@
                 <div class="color-option" for="{{unreadColors}}" onclick="selectUnreadColor($idx)"> 
                     <div class="color-circle" style="background-color: {{$item.color}};"></div> 
                     <!-- <text class="color-name">{{$item.name}}</text>  -->
-                    <div class="color-check" if="{{$item.color === unreadColor}}"></div> 
+                    <div class="color-check" if="{{$idx == unreadColorIndex}}"></div> 
                 </div> 
             </div> 
             <text class="section-title">已读文本颜色</text> 
@@ -70,7 +86,7 @@
                 <div class="color-option" for="{{readColors}}" onclick="selectReadColor($idx)"> 
                     <div class="color-circle" style="background-color: {{$item.color}};"></div> 
                     <!-- <text class="color-name">{{$item.name}}</text>  -->
-                    <div class="color-check" if="{{$item.color === readColor}}"></div> 
+                    <div class="color-check" if="{{$idx == readColorIndex}}"></div> 
                 </div> 
             </div> 
         </div>
@@ -102,25 +118,39 @@
         </div>
         <text class="title"> </text> 
     </scroll>
-        <img class="back-btn"src="/common/back.png" onclick="back"></img> 
-    </div> 
-</template> 
+        <img class="back-btn"src="/common/back.png" onclick="back"></img>
 
-<script> 
-import router from '@system.router' 
-import storage from '@system.storage' 
+        <!-- 页面切换遮罩（fx 风格横向布帘） -->
+        <div class="page-transition-mask" if="{{maskVisible}}" style="left: {{maskX}}px;">
+</div>
+    </div>
+</template>
+
+<script>
+import storage from '@system.storage'
 import prompt from '@system.prompt'
+import { initMask, enterPage, afterMask, goBack as navBack, resetNav } from '../../common/nav.js'
+import { FRAME60_KEY, setFrame60 } from '../../common/frameRate.js'
+import { resetSaveSlots } from '../../common/saveSlots.js'
 
-export default { 
-    data: { 
-        textSpeed: 15, 
+export default {
+    data: {
+        maskVisible: false,
+        maskX: 0,
+        pageTransition: true,
+        smartTiming: true,
+        punctuationPause: true,
+        frame60: false,
+        textSpeed: 15,
         fontSize: 22,
         autoPlayDelay: 1600,  // 新增：自动播放速度
         screenAlwaysOn: true,  // 新增：屏幕常亮
         boldText: false,       // 新增：粗体
         skipOnlyRead: true,   // 新增：仅跳过已读文本
         unreadColor: '#ffffff',
-        readColor: '#d495d4',
+        readColor: '#e6a0ff',
+        unreadColorIndex: 0,
+        readColorIndex: 0,
         previewText: "点击这里预览文本播放效果", 
         previewTimeoutIds: [],
         // 修改后的颜色选项
@@ -138,18 +168,34 @@ export default {
         ]
     }, 
     
-    onInit() { 
-        this.loadSettings();
-    }, 
-    
-    onDestroy() { 
-        this.clearAllTimeouts();
-    }, 
+    onInit() {
+        initMask(this);
+        this._settingsLoaded = false;
+    },
 
-    back() { 
+    onShow() {
+        enterPage(this);
+        if (!this._settingsLoaded) {
+            this._settingsLoaded = true;
+            // 遮罩播完再读设置，避免动画卡顿
+            afterMask(this, () => this.loadSettings());
+        }
+    },
+
+    onHide() {
+        resetNav(this);
+    },
+
+    onDestroy() {
+        this.clearAllTimeouts();
+        resetNav(this);
+    },
+
+    back() {
         this.saveSettings();
-        router.back();
-    }, 
+        // 用当前开关值决定本次返回是否播放动画
+        navBack(this, this.pageTransition);
+    },
     
     onBackPress(){ 
         this.saveSettings();
@@ -206,21 +252,62 @@ export default {
         });
         
         // 新增：加载仅跳过已读文本设置
-        storage.get({ 
-            key: 'skipOnlyReadSetting', 
-            success: (data) => { 
+        storage.get({
+            key: 'skipOnlyReadSetting',
+            success: (data) => {
                 if (data !== null && data !== undefined) {
                     this.skipOnlyRead = data === 'true';
-                } 
-            } 
+                }
+            }
         });
-        
-        storage.get({ 
-            key: 'unreadColorSetting', 
+
+        // 页面切换动画开关
+        storage.get({
+            key: 'pageTransitionSetting',
+            success: (data) => {
+                if (data !== null && data !== undefined) {
+                    this.pageTransition = data === 'true';
+                }
+            }
+        });
+
+        storage.get({
+            key: 'smartTimingSetting',
+            success: (data) => {
+                if (data !== null && data !== undefined) {
+                    this.smartTiming = data === 'true';
+                }
+            }
+        });
+
+        storage.get({
+            key: 'punctuationPauseSetting',
+            success: (data) => {
+                if (data !== null && data !== undefined) {
+                    this.punctuationPause = data === 'true';
+                }
+            }
+        });
+
+        storage.get({
+            key: FRAME60_KEY,
+            success: (data) => {
+                if (data !== null && data !== undefined) {
+                    this.frame60 = data === 'true';
+                }
+                // 设置页打开时也同步一次全局缓存，保证页面切换动画立刻用新帧率
+                setFrame60(this.frame60);
+            },
+            fail: () => setFrame60(this.frame60)
+        });
+
+        storage.get({
+            key: 'unreadColorSetting',
             success: (data) => { 
                 if (data) { 
                     this.unreadColor = data;
-                } 
+                }
+                this.syncColorIndexes();
             } 
         });
         
@@ -229,7 +316,8 @@ export default {
             success: (data) => { 
                 if (data) { 
                     this.readColor = data;
-                } 
+                }
+                this.syncColorIndexes();
             } 
         });
     },
@@ -261,13 +349,50 @@ export default {
     onSkipOnlyReadChange(e) {
         this.skipOnlyRead = e.checked;
     },
-    
+
+    onPageTransitionChange(e) {
+        this.pageTransition = e.checked;
+        storage.set({ key: 'pageTransitionSetting', value: this.pageTransition.toString() });
+    },
+
+    onSmartTimingChange(e) {
+        this.smartTiming = e.checked;
+        storage.set({ key: 'smartTimingSetting', value: this.smartTiming.toString() });
+    },
+
+    onPunctuationPauseChange(e) {
+        this.punctuationPause = e.checked;
+        storage.set({ key: 'punctuationPauseSetting', value: this.punctuationPause.toString() });
+    },
+
+    onFrame60Change(e) {
+        this.frame60 = e.checked;
+        setFrame60(this.frame60);
+        storage.set({ key: FRAME60_KEY, value: this.frame60.toString() });
+    },
+
     selectUnreadColor(index) {
         this.unreadColor = this.unreadColors[index].color;
+        this.unreadColorIndex = index;
     },
     
     selectReadColor(index) {
         this.readColor = this.readColors[index].color;
+        this.readColorIndex = index;
+    },
+
+    // 读取设置后按颜色值反查选项下标；找不到就落到第一项，
+    // 保证无论何时进入设置页都有一项带绿点
+    syncColorIndexes() {
+        let ui = -1, ri = -1;
+        for (let i = 0; i < this.unreadColors.length; i++) {
+            if (this.unreadColors[i].color === this.unreadColor) { ui = i; break; }
+        }
+        for (let i = 0; i < this.readColors.length; i++) {
+            if (this.readColors[i].color === this.readColor) { ri = i; break; }
+        }
+        this.unreadColorIndex = ui >= 0 ? ui : 0;
+        this.readColorIndex = ri >= 0 ? ri : 0;
     },
     
     startPreview() { 
@@ -333,26 +458,21 @@ export default {
         });
         
         // 2. 清空已读页面分块记录
-        // 根据 detail 页面的实现，已读页面使用 readBlock_X 存储
-        // 对话数量69000条，每块500条，最多138块（69000/500=138）
-        // 我们删除前150块以确保完全清除
-        const blockDeletePromises = [];
-        for (let i = 0; i < 150; i++) {
-            const promise = new Promise((resolve) => {
-                storage.delete({
-                    key: `readBlock_${i}`,
-                    success: () => {
-                        console.log(`已删除块 readBlock_${i}`);
-                        resolve(true);
-                    },
-                    fail: (error) => {
-                        // 可能该块不存在，忽略错误
-                        console.log(`块 readBlock_${i} 删除失败或不存在:`, error);
-                        resolve(true);
-                    }
-                });
+        // 剧本共 106 块（scriptData1..106），按每批 10 个顺序删除，
+        // 避免一次并发 150 个 storage.delete 把存储队列堵死导致“重置没反应”
+        const BLOCK_COUNT = 110;
+        const deleteBlock = (i) => new Promise((resolve) => {
+            storage.delete({
+                key: `readBlock_${i}`,
+                success: () => resolve(true),
+                fail: () => resolve(true)
             });
-            blockDeletePromises.push(promise);
+        });
+        const blockDeletePromises = [];
+        for (let start = 0; start < BLOCK_COUNT; start += 10) {
+            const batch = [];
+            for (let i = start; i < Math.min(start + 10, BLOCK_COUNT); i++) batch.push(deleteBlock(i));
+            blockDeletePromises.push(Promise.all(batch));
         }
         
         // 3. 清空旧版已读页面记录（兼容旧版本）
@@ -379,47 +499,22 @@ export default {
             }
         });
         
-        // 5. 清空所有存档
-        const savePromises = [];
-        for (let i = 1; i <= 30; i++) {
-            const promise = new Promise((resolve) => {
-                storage.set({
-                    key: `p${i}`,
-                    value: '1',
-                    success: () => {
-                        console.log(`存档${i}已重置为1`);
-                        resolve(true);
-                    },
-                    fail: (error) => {
-                        console.error(`重置存档${i}失败:`, error);
-                        resolve(false);
-                    }
-                });
-            });
-            savePromises.push(promise);
-        }
-        
-        // 6. 重置存档位配置为默认值
-        storage.set({
-            key: 'saveSlots',
-            value: JSON.stringify([
-                { id: 1, text: "空", progress: 1 },
-                { id: 2, text: "空", progress: 1 },
-                { id: 3, text: "空", progress: 1 },
-                { id: 4, text: "空", progress: 1 },
-                { id: 5, text: "空", progress: 1 }
-            ]),
-            success: () => {
-                console.log('存档位配置已重置为默认值');
-            },
-            fail: (error) => {
-                console.error('重置存档位配置失败:', error);
-            }
+        // 5. 清空所有存档（统一 JSON key；同时清理旧 pN/saveSlots）
+        const saveResetPromise = resetSaveSlots();
+
+        // 6. 清空首页背景选择 / about 首次引导标记
+        const extraDeletes = new Promise((resolve) => {
+            let left = 2;
+            const done = () => { if (--left === 0) resolve(true); };
+            storage.delete({ key: 'bg', success: done, fail: done });
+            storage.delete({ key: 'about_visited2', success: done, fail: done });
         });
-        
-        // 等待所有删除和重置操作完成
+
+        // 等待所有删除和重置操作完成（分批，避免阻塞页面）
         try {
-            await Promise.all([...blockDeletePromises, ...savePromises]);
+            await Promise.all([...blockDeletePromises, saveResetPromise, extraDeletes]);
+            // 写入重置标记：detail 页据此丢弃内存里的旧已读/分支缓存
+            storage.set({ key: 'userDataReset', value: String(Date.now()) });
             console.log('所有用户数据已重置完成');
             
             // 显示成功提示
@@ -445,8 +540,15 @@ export default {
         this.screenAlwaysOn = true;
         this.boldText = false;
         this.skipOnlyRead = true;
+        this.pageTransition = true;
+        this.smartTiming = true;
+        this.punctuationPause = true;
+        this.frame60 = false;
+        setFrame60(false);
         this.unreadColor = '#ffffff';
         this.readColor = '#e6a0ff';  // 修改为新的默认值（淡紫）
+        this.unreadColorIndex = 0;
+        this.readColorIndex = 0;
         
         // 清除预览
         this.clearAllTimeouts();
@@ -488,13 +590,33 @@ export default {
         });
         
         // 新增：保存仅跳过已读文本设置
-        storage.set({ 
-            key: 'skipOnlyReadSetting', 
+        storage.set({
+            key: 'skipOnlyReadSetting',
             value: this.skipOnlyRead.toString()
         });
-        
-        storage.set({ 
-            key: 'unreadColorSetting', 
+
+        storage.set({
+            key: 'pageTransitionSetting',
+            value: this.pageTransition.toString()
+        });
+
+        storage.set({
+            key: 'smartTimingSetting',
+            value: this.smartTiming.toString()
+        });
+
+        storage.set({
+            key: 'punctuationPauseSetting',
+            value: this.punctuationPause.toString()
+        });
+
+        storage.set({
+            key: FRAME60_KEY,
+            value: this.frame60.toString()
+        });
+
+        storage.set({
+            key: 'unreadColorSetting',
             value: this.unreadColor
         });
         
@@ -509,13 +631,14 @@ export default {
 </script> 
 
 <style> 
-.page { 
-    background-color: #f5f5f7; 
+  .page { 
+    width: 336px;
+    background-color: #bbbbbb; 
     flex-direction: column; 
     justify-content: flex-start; 
     align-items: center; 
-} 
-
+    position: relative;
+  } 
 .bcg{
     position: absolute;
     width: 336px;
@@ -532,22 +655,23 @@ export default {
     position: absolute;
     top: 0;
 }
-.scroll{
-  height: 400px;
-  text-align: left;
-  flex-direction: column;
-  justify-content: flex-start;
-  align-items: center;
-  z-index: 0;
-  flex: 1;
-  width: 90%;
-}
+.scroll {
+    height: 400px;
+    text-align: left;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: center;
+    z-index: 0;
+    flex: 1;
+    width: 90%;
+  }
 .header {
     flex-direction: row;
     justify-content: center;
     align-items: center;
     width: 100%;
-    margin: 20px;
+    box-sizing: border-box;
+    margin: 20px 0;
 }
 
 .title { 
@@ -567,6 +691,8 @@ export default {
     flex-direction: column;
     align-items: center;
     width: 100%;
+    /* width 已包含 padding/border，避免超出 90% 宽的 scroll 后被右侧裁掉 */
+    box-sizing: border-box;
     background-color: rgba(255, 255, 255, 0.747);
     border-radius: 12px;
     padding: 12px;
@@ -595,12 +721,7 @@ export default {
     border-bottom: none;
 }
 
-.switch-label {
-    font-size: 26px;
-    color: #333333;
-    font-weight: bold;
-    flex: 1;
-}
+.switch-label,
 .switch-label2 {
     font-size: 20px;
     color: #333333;
@@ -613,16 +734,20 @@ export default {
     width: 70px;
 }
 
-.slider { 
-    width: 90%; 
-    margin-top: 8px; 
-    margin-bottom: 6px; 
-} 
+.slider {
+    width: 90%;
+    max-width: 100%;
+    box-sizing: border-box;
+    margin-top: 8px;
+    margin-bottom: 6px;
+}
 
 .slider-labels {
     flex-direction: row;
     justify-content: space-between;
     width: 90%;
+    max-width: 100%;
+    box-sizing: border-box;
     margin-top: 6px;
     margin-bottom: 6px;
 }
@@ -633,6 +758,7 @@ export default {
 }
 
 .current-value {
+    flex: 1;
     font-size: 22px;
     color: #888888;
     text-align: center;
@@ -649,19 +775,20 @@ export default {
     background-color: rgba(234, 108, 108, 0.1);
 }
 
-.preview-area { 
-    width: 95%; 
-    min-height: 80px; 
-    background-color: rgba(0, 0, 0, 0.068); 
-    border-radius: 8px; 
-    border: 1px solid #e0e0e0; 
-    padding: 12px; 
-    margin-top: 8px; 
-    margin-bottom: 8px; 
-    justify-content: center; 
-    align-items: center; 
+.preview-area {
+    width: 95%;
+    box-sizing: border-box;
+    min-height: 80px;
+    background-color: rgba(0, 0, 0, 0.068);
+    border-radius: 8px;
+    border: 1px solid #e0e0e0;
+    padding: 12px;
+    margin-top: 8px;
+    margin-bottom: 8px;
+    justify-content: center;
+    align-items: center;
     flex-direction: column;
-} 
+}
 
 .preview-text { 
     color: #000000; 
@@ -673,6 +800,8 @@ export default {
     flex-wrap: wrap;
     justify-content: center;
     width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     margin-top: 8px;
     margin-bottom: 4px;
 }
@@ -680,12 +809,15 @@ export default {
 .color-option {
     flex-direction: column;
     align-items: center;
-    margin-left: 12px;
-    margin-right: 12px;
+    margin-left: 8px;
+    margin-right: 8px;
     padding:4px;
     border-radius: 8px;
     background-color: rgba(0, 0, 0, 0.03);
-    width: 40px;
+    /* 40px 的内容宽 + 左右 padding 后，4 个颜色块会超出卡片宽度，
+       10p 上 flex-wrap 不生效时会把整个滚动内容撑宽，导致右侧被裁 */
+    box-sizing: border-box;
+    width: 44px;
     position: relative;
 }
 
@@ -722,5 +854,19 @@ export default {
     color: #888888;
     text-align: center;
     margin-top: 4px;
+}
+
+/* 页面切换遮罩（fx 风格横向布帘） */
+.page-transition-mask {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 336px;
+    height: 480px;
+    background-color: #000000;
+    z-index: 3000;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
 }
 </style>
