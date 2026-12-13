@@ -32,15 +32,20 @@
       </div>
     </div>
     <!-- 透明 CG/道具（KAG 里 ev 可叠在背景上，不隐藏背景和立绘） -->
-    <image class="cgimg cgimg-overlay" src="{{cgimgF}}" if="{{cgimgF && !isAnimating}}"
+    <image class="cgimg cgimg-overlay" src="{{cgimgF}}" if="{{cgimgF}}"
            onerror="onImageError('cgimg', cgimgF)"></image>
+    <!-- 动画期间预解码下一页透明叠层，纯黑时再换 -->
+    <image class="cgimg-preload" src="{{nextCgImg}}" if="{{nextCgImg}}"></image>
     <!-- SD 小人：底座 + 叠加层（场景里常同时出现两人） -->
-    <div class="sd-container" if="{{sdimg && !isAnimating || sd0img && !isAnimating}}">
+    <div class="sd-container" if="{{sdimg || sd0img}}">
       <image class="sdimg" src="{{sd0img}}" if="{{sd0img}}"
              onerror="onImageError('sd0', sd0img)"></image>
       <image class="sdimg" src="{{sdimg}}"
              onerror="onImageError('sd', sdimg)"></image>
     </div>
+    <!-- 动画期间预解码新 SD，避免黑场后新图还没加载出来 -->
+    <image class="sd-preload" src="{{nextSd}}" if="{{nextSd}}"></image>
+    <image class="sd-preload" src="{{nextSd0}}" if="{{nextSd0}}"></image>
 
     <!-- 对话框（结局时隐藏）
          条件必须返回普通运算符比较：写成 "===" 时开头的冒号+等号会被模板解析成
@@ -158,6 +163,7 @@ import { punctuationBeats, computeAutoPlayDelay as calcAutoPlayDelay } from './t
 
 // 时长固定，帧率只影响每秒刷新多少次，不影响速度
 const ANIMATION_HALF_MS = 300
+const ANIMATION_BLACK_HOLD_MS = 20   // 纯黑至少停留 20ms，保证渲染器真的画出全黑帧
 const ANIMATION_TOTAL_MS = 600
 const FLASHBANG_MS = 400
 
@@ -200,7 +206,10 @@ export default {
     showNextCg: false,
     sdimg: "",
     sd0img: "",
+    nextSd: "",
+    nextSd0: "",
     cgimgF: "",
+    nextCgImg: "",
     // 下一句资源预加载：绑定到 1px 透明图，只让图片进缓存，不参与显示
     // 表情差分实时拼装
     // characterEpoch：每次换立绘/表情都自增，作为两个 <image> 的 if 条件，
@@ -532,6 +541,9 @@ export default {
     this.animationNext = next;
     this.animatingProgressId = progressId;
     this.isAnimating = true;
+    this.nextSd = '';
+    this.nextSd0 = '';
+    this.nextCgImg = '';
     this.animationSwapped = true;
     this.animHideBoard = true;
     this.updateFieldIfChanged('currentTextFontSize', next.fontSize);
@@ -566,9 +578,16 @@ export default {
     this.isAnimating = true;
     this.animationStartAt = Date.now();
     this.animationSwapped = false;
+    this.nextSd = next.sd || '';
+    this.nextSd0 = next.sd0 || '';
+    this.nextCgImg = next.cgimg || '';
+    this.animationBlackShown = false;
+    this.animationBlackAt = 0;
+    this.animationSwapAt = 0;
     this.animHideBoard = false;
     this.animatingProgressId = progressId;
-    this.updateFieldIfChanged('currentTextFontSize', next.fontSize);
+    this.animationChoiceScript = null;
+    this.animationChoiceProgressId = null;
     this.playAnimation();
   },
   // 透明度遮罩动画：亮 → 黑 → 换页 → 亮
@@ -578,22 +597,37 @@ export default {
   playAnimation() {
     if (!this.isAnimating) return;
     this.timers.clear('animation');
-    const elapsed = Math.max(0, Date.now() - this.animationStartAt);
-    if (elapsed < ANIMATION_HALF_MS) {
-      const k = elapsed / ANIMATION_HALF_MS;
-      this.maskColor = `rgba(0, 0, 0, ${k.toFixed(2)})`;
-    } else {
-      if (!this.animationSwapped) {
+    const now = Date.now();
+    const elapsed = Math.max(0, now - this.animationStartAt);
+    if (!this.animationSwapped) {
+      if (elapsed < ANIMATION_HALF_MS) {
+        // 前半段：旧页面完全不动，只把遮罩从透明渐到全黑。
+        const k = elapsed / ANIMATION_HALF_MS;
+        this.maskColor = `rgba(0, 0, 0, ${k.toFixed(2)})`;
+      } else if (!this.animationBlackShown) {
+        // 到达全黑：先停在纯黑，不切页。
+        this.animationBlackShown = true;
+        this.animationBlackAt = now;
+        this.maskColor = 'rgba(0, 0, 0, 1)';
+      } else if (now - this.animationBlackAt < ANIMATION_BLACK_HOLD_MS) {
+        // 纯黑保持阶段：渲染器至少画出一帧 100% 黑。
+        this.maskColor = 'rgba(0, 0, 0, 1)';
+      } else {
+        // 纯黑已经稳定显示，才落定目标页；本帧仍保持纯黑。
         this.animationSwapped = true;
+        this.animationSwapAt = Date.now();
         this.commitNextPage();
         this.setHideText(true);
         this.animHideBoard = true;
+        this.maskColor = 'rgba(0, 0, 0, 1)';
       }
-      if (elapsed >= ANIMATION_TOTAL_MS) {
+    } else {
+      const fadeElapsed = Math.max(0, Date.now() - (this.animationSwapAt || this.animationStartAt + ANIMATION_HALF_MS));
+      if (fadeElapsed >= ANIMATION_HALF_MS) {
         this.finishAnimation();
         return;
       }
-      const k = (elapsed - ANIMATION_HALF_MS) / ANIMATION_HALF_MS;
+      const k = fadeElapsed / ANIMATION_HALF_MS;
       this.maskColor = `rgba(0, 0, 0, ${(1 - k).toFixed(2)})`;
     }
     this.timers.setTimeout('animation', () => this.playAnimation(), getFrameInterval());
@@ -620,6 +654,12 @@ export default {
     }
     this.character = n.speaker;
     this.contect = n.text;
+    if (n.fontSize !== undefined) this.updateFieldIfChanged('currentTextFontSize', n.fontSize);
+    if (this.animationChoiceScript) {
+      this.setChoiceData(this.animationChoiceScript, this.animationChoiceProgressId);
+      this.animationChoiceScript = null;
+      this.animationChoiceProgressId = null;
+    }
     this.updateFieldIfChanged('displayCharacter', this.character);
     this.displayText = '';
   },
@@ -643,8 +683,16 @@ export default {
     this.timers.clear('flashbang');
     this.isAnimating = false;
     this.animationSwapped = false;
+    this.animationBlackShown = false;
+    this.animationBlackAt = 0;
+    this.animationSwapAt = 0;
     this.animHideBoard = false;
     this.animationNext = null;
+    this.nextSd = '';
+    this.nextSd0 = '';
+    this.nextCgImg = '';
+    this.animationChoiceScript = null;
+    this.animationChoiceProgressId = null;
     this.maskColor = 'rgba(0, 0, 0, 0.0)';
     this.showFlashbang = false;
     this.flashbangOpacity = 0;
@@ -655,8 +703,16 @@ finishAnimation() {
   this.timers.clear('animation');
   this.isAnimating = false;
   this.animationSwapped = false;
+  this.animationBlackShown = false;
+  this.animationBlackAt = 0;
+  this.animationSwapAt = 0;
   this.animHideBoard = false;
   this.animationNext = null;
+  this.nextSd = '';
+  this.nextSd0 = '';
+  this.nextCgImg = '';
+  this.animationChoiceScript = null;
+  this.animationChoiceProgressId = null;
   this.maskColor = "rgba(0, 0, 0, 0.0)";
   this.setHideText(false);
 
@@ -871,6 +927,9 @@ finishAnimation() {
     this.updateFieldIfChanged('currentBackgroundScaleClass', backgroundScaleClass);
     this.updateImageIfNeeded('cgimg', script.cg || "", 'cg');
     // SD 图层同样需要更新，否则快进/快退经过 SD 页会残留上一张
+    this.nextSd = '';
+    this.nextSd0 = '';
+    this.nextCgImg = '';
     const newSd = script.sd || "";
     if (this.sdimg !== newSd) this.sdimg = newSd;
     const newSd0 = script.sd0 || "";
@@ -1060,6 +1119,7 @@ finishAnimation() {
     try {
     Object.assign(this, {
       animatingProgressId: null, animationStartAt: 0, animationSwapped: false,
+      animationBlackShown: false, animationBlackAt: 0, animationSwapAt: 0, animationChoiceScript: null, animationChoiceProgressId: null,
       autoPlayDelay: 2000,
       blockSize: 500, character: " ", characterData: null,
       choose1To: 1, choose2To: 1, choose3To: 1, choose4To: 1, choose5To: 1,
@@ -1160,6 +1220,9 @@ finishAnimation() {
     this.faceimg = '';
     this.sdimg = '';
     this.sd0img = '';
+    this.nextSd = '';
+    this.nextSd0 = '';
+    this.nextCgImg = '';
     this.cgimgF = '';
   },
   async onShow(){
@@ -1424,9 +1487,8 @@ finishAnimation() {
         if (!newCgImg) newCgImg = this.cgimgF;
       }
 
-      // 更新透明叠层；SD 留到动画全黑时（commitNextPage）或非动画分支再换，
-      // SD 本身不触发黑场，但背景/CG 动画时绝不能在动画前提前上屏。
-      if (this.cgimgF !== newCgImg) this.cgimgF = newCgImg;
+      // 透明叠层和 SD 一样：动画时保留旧层，纯黑 commit 时再换；
+      // 非动画分支下面会直接更新。
 
       // 震屏效果
       if (script.effect) {
@@ -1437,7 +1499,8 @@ finishAnimation() {
       const actualContect = parsed.text;
       const textFontSize = parsed.fontSize;
       
-      // 背景变化、或 CG 有无状态变化时播放切换动画；初次进入（skipAnim）直接落地
+      // 背景变化或 CG 有无变化时播放切换动画；SD 自身不触发背景动画。
+      // SD 只作为目标页的一部分，在纯黑 commit 时和背景一起换。
       const cgStateChanged = (!!newCg) !== (!!this.cgimg);
       const shouldAnimate = !skipAnim && ((newBackground && newBackground !== this.currentBackground) || cgStateChanged);
       const nextSprite = newCharacterImg
@@ -1483,13 +1546,18 @@ finishAnimation() {
             fontSize: textFontSize,
             scaleClass: backgroundScaleClass
           }, progressId);
-          this.setChoiceData(script, progressId);
+          this.animationChoiceScript = script;
+          this.animationChoiceProgressId = progressId;
       } else {
           // 非动画分支：直接应用立绘（使用 applyCharacter 更新界面）
+          this.nextSd = '';
+          this.nextSd0 = '';
+          this.nextCgImg = '';
           this.applyCharacter(newCharacterImg, false, script.cs);
           this.updateImageIfNeeded('currentBackground', newBackground, 'background');
           this.updateFieldIfChanged('currentBackgroundScaleClass', backgroundScaleClass);
           this.updateImageIfNeeded('cgimg', newCg, 'cg');
+          if (this.cgimgF !== newCgImg) this.cgimgF = newCgImg;
           if (this.sdimg !== newSd) this.sdimg = newSd;
           if (this.sd0img !== newSd0) this.sd0img = newSd0;
           // 确保立绘已经应用
@@ -1841,6 +1909,15 @@ finishAnimation() {
 }
 
 /* SD 小人 */
+.sd-preload {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 336px;
+  height: 480px;
+  opacity: 0;
+  z-index: -1;
+}
 .sd-container {
   position: absolute;
   width: 336px;
@@ -1849,6 +1926,15 @@ finishAnimation() {
   top: 0;
   left: 0;
   z-index: 4;
+}
+.cgimg-preload {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 336px;
+  height: 480px;
+  opacity: 0;
+  z-index: -1;
 }
 .cgimg-overlay {
   position: absolute;

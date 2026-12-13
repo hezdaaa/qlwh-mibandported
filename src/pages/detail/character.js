@@ -37,8 +37,14 @@ export function resolveCharacterSprite(characterData, cField, cs) {
   const poseData = ch[poseNum] || ch[Object.keys(ch)[0]];
   if (!poseData) return null;
 
+  // 页面级 cs（旧数据兼容） × 角色自身的 zpos 缩放（c 字段里的 zoom=90）。
   const zoomRaw = Number(cs);
-  const zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 && zoomRaw <= 300 ? zoomRaw / 100 : 1;
+  let zoom = Number.isFinite(zoomRaw) && zoomRaw > 0 && zoomRaw <= 300 ? zoomRaw / 100 : 1;
+  const charZoomRaw = Number(opts.zoom);
+  if (Number.isFinite(charZoomRaw) && charZoomRaw > 0 && charZoomRaw <= 300) {
+    zoom = zoom * charZoomRaw / 100;
+  }
+  zoom = Math.max(0.5, Math.min(3, zoom));
 
   // 身体（dress）
   const dress = opts.dress;
@@ -79,7 +85,13 @@ export function resolveCharacterSprite(characterData, cField, cs) {
   let faceW = 0;
   let faceH = 0;
 
-  if (faceInfo && faceInfo.img) {
+  // 身体和表情必须来自同一个 stand block（a/b）；跨 block 的画布尺寸不同，
+  // 直接叠加会把眼睛放到错误位置。跨 block 时不叠表情，保留身体自带的基础脸。
+  const bodyBlockBase = (bodyInfo.img.match(/_([^_]+)_body_/) || [])[1] || '';
+  const faceBlockBase = (faceInfo && faceInfo.img && (faceInfo.img.match(/_([^_]+)_face_/) || [])[1]) || '';
+  const crossBlockFace = !!(faceBlockBase && bodyBlockBase && faceBlockBase !== bodyBlockBase);
+
+  if (faceInfo && faceInfo.img && !crossBlockFace) {
     faceImg = `/common/cimg/${faceInfo.img}`;
     // 相对身体左上角的偏移（画布坐标差 × scale），再乘立绘缩放
     faceX = Math.round((faceInfo.left - (bodyInfo.left || 0)) * scale * zoom);
@@ -91,7 +103,7 @@ export function resolveCharacterSprite(characterData, cField, cs) {
   }
 
   // 身体水平居中；脸部对齐屏幕 170（缩放时脸中心保持不动）
-  const FACE_SCREEN_Y = 185;   // 立绘整体下移 15px（剧情 / 后日谈同源）
+  const FACE_SCREEN_Y = 190;   // 立绘整体下移 20px（剧情 / 后日谈同源）
   const faceCy = faceY + faceH / 2;
   // 水平居中：允许负 left，比屏幕宽的立绘两侧均匀裁切（之前 max(0) 会贴左）
   const bodyLeft = Math.round((336 - bodyW) / 2);
