@@ -64,6 +64,12 @@
       </text>
     </scroll>
     
+    <!-- ANOTHER VIEW 标记：原作 bar1/bar2 字幕条的替代，作为页面内容与 SD/立绘/CG/背景同帧切换；
+         控制中心打开时隐藏（菜单遮挡），结局时随画面一起被覆盖（不特殊处理）。
+         方案 A：黑色 20% 阴影（右下偏移 1px）+ 不透明白字；无 wrap，直接相对 .page 定位 -->
+    <text class="avtag-shadow" if="{{avTag && !contrlcenterShow}}">anotherview</text>
+    <text class="avtag-text" if="{{avTag && !contrlcenterShow}}">anotherview</text>
+
     <!-- 黑色遮罩层（用于背景切换动画） -->
     <div class="background-mask" style="background-color: {{maskColor}};" if="{{isAnimating}}"></div>
     
@@ -159,7 +165,7 @@ import TimerRegistry from './timerRegistry.js'
 import { resolveCharacterSprite } from './character.js'
 import { FRAME60_KEY, getFrameInterval, setFrame60 } from '../../common/frameRate.js'
 import { readSaveSlots, writeSaveSlots } from '../../common/saveSlots.js'
-import { punctuationBeats, computeAutoPlayDelay as calcAutoPlayDelay } from './textTiming.js'
+import { punctuationBeats, buildTypewriterSchedule, computeAutoPlayDelay as calcAutoPlayDelay } from './textTiming.js'
 
 // 时长固定，帧率只影响每秒刷新多少次，不影响速度
 const ANIMATION_HALF_MS = 300
@@ -209,6 +215,7 @@ export default {
     nextSd: "",
     nextSd0: "",
     cgimgF: "",
+    avTag: false,  // ANOTHER VIEW 字幕条（原作 bar1/bar2），左上角文字标记
     nextCgImg: "",
     // 下一句资源预加载：绑定到 1px 透明图，只让图片进缓存，不参与显示
     // 表情差分实时拼装
@@ -459,12 +466,12 @@ export default {
     return block[offset] === true;
   },
   async loadReadPages() {
+    // 只加载当前块；上一块改为懒惰加载（preloadAdjacentBlocks 在接近块边界时读），
+    // 减少进入剧情时的一次 storage 读盘（每块 500 个已读 bool）。
     return new Promise((resolve) => {
       const currentBlock = this.getBlockIndex(this.readProgress);
       this.currentBlockIndex = currentBlock;
-      const blocksToLoad = [currentBlock];
-      if (currentBlock > 0) blocksToLoad.push(currentBlock - 1);
-      Promise.all(blocksToLoad.map(blockIndex => this.loadBlock(blockIndex))).then(() => resolve()).catch(() => resolve());
+      this.loadBlock(currentBlock).then(() => resolve()).catch(() => resolve());
     });
   },
   
@@ -520,16 +527,36 @@ export default {
   // 记录“当前在走哪条路线”和“最近一次选项”：千恋的路线 flag 由 TJS 流程设置，
   // 剧本里查不到，只能按经过的剧本段（branchConfig.routeStarts）推断；
   // f.sel_flag == N 则靠“最近一次选项”（choice.__lastSig）。
+  // 缓存排序后的 routeStarts / choicePages，避免每页循环重建
+  _signalsCache() {
+    const bc = this.branchConfig;
+    if (!this._sigCache || this._sigCache.bc !== bc) {
+      const starts = (bc.routeStarts || []).slice().sort((a, b) => a.page - b.page);
+      const selPages = (bc.choicePages || []).slice().sort((a, b) => a - b);
+      this._sigCache = { bc, starts, selPages };
+    }
+    return this._sigCache;
+  },
   updateProgressSignals(pageId) {
     const bc = this.branchConfig;
     const c = bc.choices || (bc.choices = {});
-    const starts = bc.routeStarts || [];
-    let cur = null;
-    for (const s of starts) { if (pageId >= s.page) cur = s.route; }
+    const cache = this._signalsCache();
+    // routeStarts 有序：二分找最后一个 page <= pageId
+    let lo = 0, hi = cache.starts.length - 1, cur = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (cache.starts[mid].page <= pageId) { cur = cache.starts[mid].route; lo = mid + 1; }
+      else hi = mid - 1;
+    }
     if (c.__activeRoute !== cur) c.__activeRoute = cur;
-    const selPages = bc.choicePages || [];
-    let lastSel = null, lastPage = null;
-    for (const sp of selPages) { if (pageId >= sp) { lastPage = sp; } }
+    // choicePages 有序：二分找最后一个 <= pageId
+    lo = 0; hi = cache.selPages.length - 1; let lastPage = null;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (cache.selPages[mid] <= pageId) { lastPage = cache.selPages[mid]; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    let lastSel = null;
     if (lastPage != null && c[lastPage] != null) lastSel = lastPage + '|' + c[lastPage];
     if (c.__lastSig !== lastSel) c.__lastSig = lastSel;
   },
@@ -643,6 +670,7 @@ export default {
     if (this.sdimg !== (n.sd || '')) this.sdimg = n.sd || '';
     if (this.sd0img !== (n.sd0 || '')) this.sd0img = n.sd0 || '';
     if (this.cgimgF !== (n.cgimg || '')) this.cgimgF = n.cgimg || '';
+    this.avTag = !!n.av;
     if (n.sprite) {
       this.setSprite(n.sprite);
       this.lastCharacterRef = n.characterRef;
@@ -930,6 +958,7 @@ finishAnimation() {
     this.nextSd = '';
     this.nextSd0 = '';
     this.nextCgImg = '';
+    this.avTag = !!script.av;
     const newSd = script.sd || "";
     if (this.sdimg !== newSd) this.sdimg = newSd;
     const newSd0 = script.sd0 || "";
@@ -1001,16 +1030,21 @@ finishAnimation() {
   // 立绘解析缓存：连续页同一引用/缩放不重复计算
   resolveSpriteCached(cField, cs) {
     const zoom = Number(cs) > 0 ? Number(cs) : 100;
-    if (this._spriteCacheData === this.characterData &&
-        this._spriteCacheRef === cField &&
-        this._spriteCacheZoom === zoom) {
-      return this._spriteCache;
+    const key = zoom + '|' + cField;
+    // characterData 换了（重新加载）时整表失效
+    if (this._spriteMapData !== this.characterData) {
+      this._spriteMapData = this.characterData;
+      this._spriteMap = new Map();
     }
+    const hit = this._spriteMap.get(key);
+    if (hit !== undefined) return hit;
     const sprite = resolveCharacterSprite(this.characterData, cField, zoom);
-    this._spriteCacheData = this.characterData;
-    this._spriteCacheRef = cField;
-    this._spriteCacheZoom = zoom;
-    this._spriteCache = sprite;
+    this._spriteMap.set(key, sprite);
+    // 上限 200：超出时删最早的（简单按插入序，够用）
+    if (this._spriteMap.size > 200) {
+      const first = this._spriteMap.keys().next().value;
+      this._spriteMap.delete(first);
+    }
     return sprite;
   },
   // 解析立绘引用 → 身体图 + 表情图（实时拼装）
@@ -1518,6 +1552,7 @@ finishAnimation() {
         sd: newSd,
         sd0: newSd0,
         cgimg: newCgImg,
+        av: !!script.av,
         sprite: nextSprite,
         characterRef: newCharacterImg,
         zoom: script.cs,
@@ -1538,6 +1573,7 @@ finishAnimation() {
             sd: newSd,
             sd0: newSd0,
             cgimg: newCgImg,
+            av: !!script.av,
             sprite: nextSprite,
             characterRef: newCharacterImg,
             zoom: script.cs,
@@ -1554,6 +1590,7 @@ finishAnimation() {
           this.nextSd0 = '';
           this.nextCgImg = '';
           this.applyCharacter(newCharacterImg, false, script.cs);
+          this.avTag = !!script.av;
           this.updateImageIfNeeded('currentBackground', newBackground, 'background');
           this.updateFieldIfChanged('currentBackgroundScaleClass', backgroundScaleClass);
           this.updateImageIfNeeded('cgimg', newCg, 'cg');
@@ -1626,9 +1663,12 @@ finishAnimation() {
     this.currentTextIndex = 0;
     this.isTyping = true;
     this.typewriterStart = Date.now();
-    // 逐字显示：每个字一个定时器，低帧率下也不会“一坨字闪出来”
+    // 逐字显示：按“每个字该出现的时间”预计算时间表，再按帧循环检查。
+    // 以前每个字一个 setTimeout：5ms/字 时定时器被系统合并、每字一次 setData 卡顿。
+    // 现在每帧（33/16ms）只 setData 一次，把该帧到点的所有字一次补上。
     const speed = Math.max(1, Number(this.textSpeed) || 25);
-    const punctOn = this.punctuationPause;
+    const times = buildTypewriterSchedule(source, speed, this.punctuationPause);
+    const total = source.length;
     const scrollToBottom = () => {
       const now = Date.now();
       if (now - this.lastScrollTime > this.scrollThrottleDelay) {
@@ -1643,23 +1683,25 @@ finishAnimation() {
       scrollToBottom();
       if (this.isAutoing) this.scheduleNextPage();
     };
-    const step = () => {
+    const tick = () => {
       if (!this.isTyping) return;
-      const len = source.length;
-      if (this.currentTextIndex >= len) { finish(); return; }
-      this.currentTextIndex++;
-      this.displayText = this.currentTextIndex >= len ? source : source.substring(0, this.currentTextIndex);
-      if (this.currentTextIndex % 20 === 0 || this.currentTextIndex >= len) scrollToBottom();
-      let delay = speed;
-      if (punctOn) {
-        const beats = punctuationBeats(source.charAt(this.currentTextIndex - 1));
-        if (beats === 2) delay += 350;
-        else if (beats === 1) delay += 120;
+      const elapsed = Date.now() - this.typewriterStart;
+      // 找到按时间表在当前 elapsed 应显示的字数（单调推进，不回头）
+      let idx = this.currentTextIndex;
+      while (idx < total && times[idx + 1] <= elapsed) idx++;
+      if (idx > this.currentTextIndex) {
+        this.currentTextIndex = idx;
+        this.displayText = idx >= total ? source : source.substring(0, idx);
+        if (idx % 20 === 0 || idx >= total || (idx - this._typeScrollAt || 0) >= 20) {
+          this._typeScrollAt = idx;
+          scrollToBottom();
+        }
       }
-      this.timers.setTimeout('typewriter', step, delay);
+      if (idx >= total) { finish(); return; }
+      this.timers.setTimeout('typewriter', tick, getFrameInterval());
     };
-    if (!source.length) { finish(); return; }
-    this.timers.setTimeout('typewriter', step, speed);
+    if (!total) { finish(); return; }
+    this.timers.setTimeout('typewriter', tick, getFrameInterval());
   },
   skipTyping() {
     if (this.skipOnlyRead) {
@@ -1805,11 +1847,15 @@ finishAnimation() {
       this.loadPage(this.readProgress, false, 'back');
     } else if(e.direction === 'down' && !this.isAnimating){
       // 动画播放期间禁止进入菜单
+      if (this.contrlcenterShow) return;   // 菜单已打开：重复下滑不重复触发刷新/保存
       this.contrlcenterShow = true;
       this.updateTime();
-      this.markBlockForSave(this.currentBlockIndex);
-      this.saveProgressToStorage();
-      this.savePendingBlocks();
+      // 菜单 UI 先上屏；已读块落盘延后到下一轮事件循环（避免 JSON.stringify 阻塞打开菜单）
+      this.timers.setTimeout('menuSave', () => {
+        this.markBlockForSave(this.currentBlockIndex);
+        this.saveProgressToStorage();
+        this.savePendingBlocks();
+      }, 0);
     }
     else if(e.direction === 'up' && !this.isAnimating){ this.contrlcenterShow = false; }
   },
@@ -2065,6 +2111,11 @@ finishAnimation() {
 }
 
 /* 跳过按钮样式 */
+/* ANOTHER VIEW 标记（方案 A：双层 text，无 text-shadow 支持）：
+   top 20px 与右侧快进按钮同高；白字不透明；下层黑影 rgba(0,0,0,0.2) 右下 +1px；
+   字号 17px 使 11 个西文字符 ≈ 96px，与“停止快进”4 个汉字（24px）等宽 */
+.avtag-shadow { position: absolute; left: 31px; top: 26px; font-size: 17px; color: rgba(0,0,0,0.2); }
+.avtag-text { position: absolute; left: 30px; top: 25px; font-size: 17px; color: #ffffff; }
 .skip-btn2 { position: absolute; top:20px; right: 20px; z-index: 10; background-color:rgba(0,0,0,0.5); padding:5px 10px; border-radius:10px; }
 .skip-btn3 { position: absolute; top:20px; right: 20px; z-index: 10; background-color:rgba(0,0,0,0.5); padding:5px 10px; border-radius:10px; }
 .skip-btn4 { position: absolute; top:20px; right: 20px; z-index: 10; background-color:rgba(0,0,0,0.5); padding:5px 10px; border-radius:10px; }
