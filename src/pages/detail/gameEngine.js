@@ -8,7 +8,7 @@ export default class GameEngine {
     this.chunkSize = 500;
     this.maxRetries = 2;                 // 单个块连续失败上限（超过后本次会话不再重试）
     this.pendingPollTimeout = 10000;     // 等待其他分块加载的轮询上限
-    this.chunkPrefetchMargin = 10;       // 距分块边界多少页时提前读下一块
+    this.chunkPrefetchMargin = 5;        // 距分块边界多少页时提前读下一块（10→5：减少偶发读盘竞争）
 
     // 极简内存管理
     this.loadedChunks = {};              // 只标记已加载的块
@@ -260,8 +260,13 @@ export default class GameEngine {
       return this.getFallbackScript(progressId);
     }
     
-    // 智能加载相关块
-    await this.smartLoadForProgress(progressId);
+    // 智能加载相关块：块已加载时走同步快路径（不 await，避免每页一次微任务）
+    const targetChunk = Math.ceil(progressId / this.chunkSize);
+    if (this.loadedChunks[targetChunk]) {
+      if (targetChunk !== this.currentChunk) this.currentChunk = targetChunk;
+    } else {
+      await this.smartLoadForProgress(progressId);
+    }
     
     // 获取脚本
     const script = this.scripts[id];
@@ -298,7 +303,8 @@ export default class GameEngine {
       choose2To: script.c2t || progressId,
       choose3To: script.c3t || progressId,
       choose4To: script.c4t || progressId,
-      choose5To: script.c5t || progressId // 第五个选项跳转目标
+      choose5To: script.c5t || progressId, // 第五个选项跳转目标
+      av: script.av || false  // ANOTHER VIEW 字幕条（原作 bar1/bar2），左上角文字标记
     };
   }
 
@@ -322,7 +328,8 @@ export default class GameEngine {
       choose2To: progressId || 0,
       choose3To: progressId || 0,
       choose4To: progressId || 0,
-      choose5To: progressId || 0
+      choose5To: progressId || 0,
+      av: false
     };
   }
 
