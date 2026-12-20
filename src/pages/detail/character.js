@@ -44,8 +44,8 @@ export function resolveCharacterSprite(characterData, cField, cs) {
   if (Number.isFinite(charZoomRaw) && charZoomRaw > 0 && charZoomRaw <= 300) {
     zoom = zoom * charZoomRaw / 100;
   }
-  // 千恋原作 zpos→zoom 最大只有 94%，真机整体偏小；按用户要求剧情立绘整体 ×1.1
-  zoom = zoom * 1.1;
+  // 千恋原作 zpos→zoom 最大只有 94%，真机整体偏小；按用户要求剧情立绘整体 ×1.2（与魔女一致）
+  zoom = zoom * 1.2;
   zoom = Math.max(0.5, Math.min(3, zoom));
 
   // 身体（dress）
