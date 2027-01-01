@@ -19,12 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
------------------------------------------------------------------------
-NOTE (assets / 素材):
-This license applies ONLY to the source code written by the repository
-owner (tools, pipeline scripts, quickapp pages, player logic).
-Game content (scripts, characters, sprites, CGs, backgrounds, music and
-any other original game assets) is NOT covered by this license and
-remains the property of its original developers/publishers.
-See README.md for the full disclaimer.
